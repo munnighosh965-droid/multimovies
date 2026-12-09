@@ -1,0 +1,1106 @@
+package com.multimovies.app.ui;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.multimovies.app.R;
+import com.multimovies.app.data.LibraryStore;
+import com.multimovies.app.model.CastMember;
+import com.multimovies.app.model.EpisodeItem;
+import com.multimovies.app.model.PlaylistItem;
+import com.multimovies.app.model.SeasonInfo;
+import com.multimovies.app.model.ServerSource;
+import com.multimovies.app.model.TitleDetail;
+import com.multimovies.app.model.TitleItem;
+import com.multimovies.app.net.HttpClient;
+import com.multimovies.app.net.ImageLoader;
+import com.multimovies.app.player.PlayerActivity;
+
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Native detail screen for movies and series: metadata, trailers, servers, seasons & episodes. */
+public class DetailActivity extends Activity implements LibraryStore.OnLibraryChangedListener {
+
+    public static final String EXTRA_URL = "url";
+    public static final String EXTRA_SOURCE = "source";
+    public static final String EXTRA_ITEM = "item";
+
+    private String targetUrl;
+    private String source = LibraryStore.SOURCE_MULTIMOVIES;
+    private TitleItem previewItem;
+    private TitleDetail detail;
+    private int selectedServerIndex = 0;
+
+    private LibraryStore store;
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private FrameLayout root;
+    private ScrollView scroll;
+    private LinearLayout content;
+    private ImageView ambientBlurImg;
+    private ImageView backdropImg;
+    private ImageView posterImg;
+    private TextView titleTv;
+    private TextView genresTv;
+    private LinearLayout metaRow;
+    private TextView overviewTv;
+    private TextView readMoreTv;
+    private TextView playBtn;
+    private ImageView watchlistBtn;
+    private ImageView favBtn;
+    private ImageView watchedBtn;
+    private ImageView playlistBtn;
+    private TextView trailerBtn;
+    private LinearLayout serversContainer;
+    private LinearLayout serversRow;
+    private LinearLayout episodesSection;
+    private LinearLayout seasonsRow;
+    private LinearLayout episodesList;
+    private LinearLayout castSection;
+    private LinearLayout castRow;
+    private LinearLayout relatedSection;
+    private LinearLayout relatedRow;
+    private ProgressBar loadingBar;
+
+    private boolean overviewExpanded = false;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+
+        store = LibraryStore.get(this);
+        store.addListener(this);
+
+        targetUrl = getIntent().getStringExtra(EXTRA_URL);
+        previewItem = (TitleItem) getIntent().getSerializableExtra(EXTRA_ITEM);
+        String srcExtra = getIntent().getStringExtra(EXTRA_SOURCE);
+        if (srcExtra != null && !srcExtra.isEmpty()) {
+            source = srcExtra;
+        } else if (previewItem != null && previewItem.isHdHub()) {
+            source = LibraryStore.SOURCE_HDHUB4U;
+        } else if (targetUrl != null && targetUrl.contains("hdhub4u")) {
+            source = LibraryStore.SOURCE_HDHUB4U;
+        } else {
+            source = store.getActiveSource();
+        }
+        if (targetUrl == null && previewItem != null) {
+            targetUrl = previewItem.url;
+        }
+        if (targetUrl == null || targetUrl.isEmpty()) {
+            finish();
+            return;
+        }
+
+        buildUi();
+        if (previewItem != null) {
+            bindPreview(previewItem);
+        }
+        loadDetail(0);
+    }
+
+    private void buildUi() {
+        root = new FrameLayout(this);
+        root.setBackgroundColor(GlassStyle.COLOR_BG);
+
+        ambientBlurImg = new ImageView(this);
+        ambientBlurImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        ambientBlurImg.setAlpha(0.28f);
+        GlassStyle.applyAmbientBlur(ambientBlurImg, 48f);
+        root.addView(ambientBlurImg, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, GlassStyle.dp(this, 420)));
+
+        scroll = new ScrollView(this);
+        scroll.setVerticalScrollBarEnabled(false);
+
+        content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(0, 0, 0, GlassStyle.dp(this, 40));
+
+        // Backdrop Header
+        FrameLayout heroFrame = new FrameLayout(this);
+        backdropImg = new ImageView(this);
+        backdropImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        backdropImg.setBackgroundColor(0xFF10141C);
+        heroFrame.addView(backdropImg, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        View topScrim = new View(this);
+        topScrim.setBackground(GlassStyle.heroScrimTop());
+        heroFrame.addView(topScrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, GlassStyle.dp(this, 100), Gravity.TOP));
+
+        View botScrim = new View(this);
+        botScrim.setBackground(GlassStyle.heroScrimBottom());
+        heroFrame.addView(botScrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, GlassStyle.dp(this, 180), Gravity.BOTTOM));
+
+        // Poster + Title overlay at bottom of hero
+        LinearLayout heroBottom = new LinearLayout(this);
+        heroBottom.setOrientation(LinearLayout.HORIZONTAL);
+        heroBottom.setGravity(Gravity.BOTTOM);
+        heroBottom.setPadding(GlassStyle.dp(this, 16), 0, GlassStyle.dp(this, 16), GlassStyle.dp(this, 8));
+
+        posterImg = new ImageView(this);
+        posterImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        posterImg.setBackgroundColor(GlassStyle.COLOR_CARD);
+        GlassStyle.clipRounded(posterImg, 12);
+        heroBottom.addView(posterImg, new LinearLayout.LayoutParams(
+                GlassStyle.dp(this, 102), GlassStyle.dp(this, 152)));
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams tcLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tcLp.leftMargin = GlassStyle.dp(this, 14);
+        tcLp.bottomMargin = GlassStyle.dp(this, 4);
+
+        titleTv = new TextView(this);
+        titleTv.setTextColor(Color.WHITE);
+        titleTv.setTextSize(22);
+        titleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        titleTv.setMaxLines(3);
+        titleTv.setEllipsize(TextUtils.TruncateAt.END);
+        titleCol.addView(titleTv);
+
+        genresTv = new TextView(this);
+        genresTv.setTextColor(GlassStyle.COLOR_TEXT_SECONDARY);
+        genresTv.setTextSize(12.5f);
+        genresTv.setPadding(0, GlassStyle.dp(this, 4), 0, 0);
+        titleCol.addView(genresTv);
+
+        heroBottom.addView(titleCol, tcLp);
+        heroFrame.addView(heroBottom, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
+
+        content.addView(heroFrame, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, GlassStyle.dp(this, 310)));
+
+        // Main padded body
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(GlassStyle.dp(this, 16), GlassStyle.dp(this, 8), GlassStyle.dp(this, 16), 0);
+
+        metaRow = new LinearLayout(this);
+        metaRow.setOrientation(LinearLayout.HORIZONTAL);
+        metaRow.setGravity(Gravity.CENTER_VERTICAL);
+        body.addView(metaRow, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // Primary Actions Row
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams actLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        actLp.topMargin = GlassStyle.dp(this, 14);
+
+        playBtn = new TextView(this);
+        playBtn.setText("▶  Watch Now");
+        playBtn.setTextColor(Color.WHITE);
+        playBtn.setTextSize(14.5f);
+        playBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        playBtn.setGravity(Gravity.CENTER);
+        playBtn.setPadding(GlassStyle.dp(this, 18), GlassStyle.dp(this, 12),
+                GlassStyle.dp(this, 18), GlassStyle.dp(this, 12));
+        playBtn.setBackground(GlassStyle.tintedAccentButton(this, 22));
+        playBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                launchPlayer(-1);
+            }
+        });
+        actions.addView(playBtn, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        watchlistBtn = makeCircleAction(R.drawable.ic_add);
+        watchlistBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                TitleItem it = activeItem();
+                if (it != null) {
+                    boolean added = store.toggleWatchlist(it);
+                    toast(added ? "Added to My List" : "Removed from My List");
+                }
+            }
+        });
+        actions.addView(watchlistBtn);
+
+        favBtn = makeCircleAction(R.drawable.ic_heart);
+        favBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                TitleItem it = activeItem();
+                if (it != null) {
+                    boolean added = store.toggleFavorite(it);
+                    toast(added ? "Added to Favorites" : "Removed from Favorites");
+                }
+            }
+        });
+        actions.addView(favBtn);
+
+        watchedBtn = makeCircleAction(R.drawable.ic_eye);
+        watchedBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                TitleItem it = activeItem();
+                if (it != null && it.titleId > 0) {
+                    boolean w = store.toggleWatched(it.titleId, 0, 0);
+                    toast(w ? "Marked as watched" : "Marked unwatched");
+                }
+            }
+        });
+        actions.addView(watchedBtn);
+
+        playlistBtn = makeCircleAction(R.drawable.ic_playlist);
+        playlistBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                openPlaylistPicker();
+            }
+        });
+        actions.addView(playlistBtn);
+
+        body.addView(actions, actLp);
+
+        trailerBtn = new TextView(this);
+        trailerBtn.setText("Watch Official Trailer on YouTube ↗");
+        trailerBtn.setTextColor(GlassStyle.COLOR_TEXT_PRIMARY);
+        trailerBtn.setTextSize(12.5f);
+        trailerBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        trailerBtn.setGravity(Gravity.CENTER);
+        trailerBtn.setPadding(GlassStyle.dp(this, 14), GlassStyle.dp(this, 9),
+                GlassStyle.dp(this, 14), GlassStyle.dp(this, 9));
+        trailerBtn.setBackground(GlassStyle.glassPanel(this, 16, 0x22FFFFFF, 0x38FFFFFF));
+        trailerBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams trLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        trLp.topMargin = GlassStyle.dp(this, 10);
+        body.addView(trailerBtn, trLp);
+
+        // Overview
+        overviewTv = new TextView(this);
+        overviewTv.setTextColor(GlassStyle.COLOR_TEXT_SECONDARY);
+        overviewTv.setTextSize(13.5f);
+        overviewTv.setLineSpacing(0, 1.35f);
+        overviewTv.setMaxLines(4);
+        overviewTv.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams ovLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ovLp.topMargin = GlassStyle.dp(this, 14);
+        body.addView(overviewTv, ovLp);
+
+        readMoreTv = new TextView(this);
+        readMoreTv.setText("Read more");
+        readMoreTv.setTextColor(GlassStyle.COLOR_ACCENT);
+        readMoreTv.setTextSize(12.5f);
+        readMoreTv.setTypeface(Typeface.DEFAULT_BOLD);
+        readMoreTv.setPadding(0, GlassStyle.dp(this, 4), 0, GlassStyle.dp(this, 4));
+        readMoreTv.setVisibility(View.GONE);
+        readMoreTv.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                overviewExpanded = !overviewExpanded;
+                overviewTv.setMaxLines(overviewExpanded ? 60 : 4);
+                readMoreTv.setText(overviewExpanded ? "Show less" : "Read more");
+            }
+        });
+        body.addView(readMoreTv);
+
+        loadingBar = new ProgressBar(this);
+        LinearLayout.LayoutParams lbLp = new LinearLayout.LayoutParams(
+                GlassStyle.dp(this, 32), GlassStyle.dp(this, 32));
+        lbLp.gravity = Gravity.CENTER_HORIZONTAL;
+        lbLp.topMargin = GlassStyle.dp(this, 18);
+        body.addView(loadingBar, lbLp);
+
+        // Servers
+        serversContainer = new LinearLayout(this);
+        serversContainer.setOrientation(LinearLayout.VERTICAL);
+        serversContainer.setVisibility(View.GONE);
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        scLp.topMargin = GlassStyle.dp(this, 18);
+        serversContainer.addView(makeSectionHeading("STREAM SERVERS"));
+
+        HorizontalScrollView srvScroll = new HorizontalScrollView(this);
+        srvScroll.setHorizontalScrollBarEnabled(false);
+        serversRow = new LinearLayout(this);
+        serversRow.setOrientation(LinearLayout.HORIZONTAL);
+        srvScroll.addView(serversRow);
+        LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        srLp.topMargin = GlassStyle.dp(this, 8);
+        serversContainer.addView(srvScroll, srLp);
+        body.addView(serversContainer, scLp);
+
+        // Seasons & Episodes
+        episodesSection = new LinearLayout(this);
+        episodesSection.setOrientation(LinearLayout.VERTICAL);
+        episodesSection.setVisibility(View.GONE);
+        LinearLayout.LayoutParams esLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        esLp.topMargin = GlassStyle.dp(this, 20);
+        episodesSection.addView(makeSectionHeading("EPISODES"));
+
+        HorizontalScrollView seaScroll = new HorizontalScrollView(this);
+        seaScroll.setHorizontalScrollBarEnabled(false);
+        seasonsRow = new LinearLayout(this);
+        seasonsRow.setOrientation(LinearLayout.HORIZONTAL);
+        seaScroll.addView(seasonsRow);
+        LinearLayout.LayoutParams ssLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ssLp.topMargin = GlassStyle.dp(this, 8);
+        episodesSection.addView(seaScroll, ssLp);
+
+        episodesList = new LinearLayout(this);
+        episodesList.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams elLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        elLp.topMargin = GlassStyle.dp(this, 10);
+        episodesSection.addView(episodesList, elLp);
+        body.addView(episodesSection, esLp);
+
+        // Cast
+        castSection = new LinearLayout(this);
+        castSection.setOrientation(LinearLayout.VERTICAL);
+        castSection.setVisibility(View.GONE);
+        LinearLayout.LayoutParams csLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        csLp.topMargin = GlassStyle.dp(this, 22);
+        castSection.addView(makeSectionHeading("CAST"));
+        HorizontalScrollView castScroll = new HorizontalScrollView(this);
+        castScroll.setHorizontalScrollBarEnabled(false);
+        castRow = new LinearLayout(this);
+        castRow.setOrientation(LinearLayout.HORIZONTAL);
+        castScroll.addView(castRow);
+        LinearLayout.LayoutParams crLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        crLp.topMargin = GlassStyle.dp(this, 8);
+        castSection.addView(castScroll, crLp);
+        body.addView(castSection, csLp);
+
+        // Related
+        relatedSection = new LinearLayout(this);
+        relatedSection.setOrientation(LinearLayout.VERTICAL);
+        relatedSection.setVisibility(View.GONE);
+        LinearLayout.LayoutParams rsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rsLp.topMargin = GlassStyle.dp(this, 22);
+        relatedSection.addView(makeSectionHeading("MORE LIKE THIS"));
+        HorizontalScrollView recScroll = new HorizontalScrollView(this);
+        recScroll.setHorizontalScrollBarEnabled(false);
+        relatedRow = new LinearLayout(this);
+        relatedRow.setOrientation(LinearLayout.HORIZONTAL);
+        recScroll.addView(relatedRow);
+        LinearLayout.LayoutParams rrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rrLp.topMargin = GlassStyle.dp(this, 8);
+        relatedSection.addView(recScroll, rrLp);
+        body.addView(relatedSection, rsLp);
+
+        content.addView(body);
+        scroll.addView(content);
+        root.addView(scroll);
+
+        // Floating Back Button
+        ImageView back = new ImageView(this);
+        back.setImageResource(R.drawable.ic_back);
+        int bPad = GlassStyle.dp(this, 9);
+        back.setPadding(bPad, bPad, bPad, bPad);
+        back.setBackground(GlassStyle.glassCircle(this, 0xB810141E, 0x44FFFFFF));
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                finish();
+            }
+        });
+        FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(
+                GlassStyle.dp(this, 40), GlassStyle.dp(this, 40), Gravity.TOP | Gravity.START);
+        backLp.setMargins(GlassStyle.dp(this, 14), getStatusBarHeight() + GlassStyle.dp(this, 10), 0, 0);
+        root.addView(back, backLp);
+
+        setContentView(root);
+    }
+
+    private ImageView makeCircleAction(int resId) {
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(resId);
+        int pad = GlassStyle.dp(this, 10);
+        iv.setPadding(pad, pad, pad, pad);
+        iv.setBackground(GlassStyle.glassCircle(this, 0x26FFFFFF, 0x3CFFFFFF));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                GlassStyle.dp(this, 42), GlassStyle.dp(this, 42));
+        lp.leftMargin = GlassStyle.dp(this, 8);
+        iv.setLayoutParams(lp);
+        return iv;
+    }
+
+    private TextView makeSectionHeading(String title) {
+        TextView tv = new TextView(this);
+        tv.setText(title);
+        tv.setTextColor(GlassStyle.COLOR_TEXT_MUTED);
+        tv.setTextSize(11.5f);
+        tv.setLetterSpacing(0.12f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        return tv;
+    }
+
+    private void bindPreview(TitleItem item) {
+        titleTv.setText(item.title);
+        String bg = !item.backdrop.isEmpty() ? item.backdrop : item.poster;
+        ImageLoader.get(this).load(bg, backdropImg, 900);
+        ImageLoader.get(this).load(bg, ambientBlurImg, 320);
+        ImageLoader.get(this).load(!item.poster.isEmpty() ? item.poster : bg, posterImg, 320);
+        refreshActionButtons();
+    }
+
+    private void loadDetail(final int seasonOverride) {
+        loadingBar.setVisibility(View.VISIBLE);
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final TitleDetail res = LibraryStore.SOURCE_HDHUB4U.equals(source)
+                            ? store.getHdHubApi().fetchDetail(targetUrl)
+                            : store.getApi().fetchDetail(targetUrl, seasonOverride);
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            loadingBar.setVisibility(View.GONE);
+                            detail = res;
+                            bindDetail(res);
+                        }
+                    });
+                } catch (final Exception e) {
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            loadingBar.setVisibility(View.GONE);
+                            toast("Failed to load details: " + e.getMessage());
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private void bindDetail(final TitleDetail d) {
+        if (d.item != null) {
+            bindPreview(d.item);
+            if (d.item.isSeries() && d.currentSeason > 0 && d.currentEpisode > 0) {
+                playBtn.setText("▶  Play S" + d.currentSeason + " E" + d.currentEpisode);
+            } else {
+                TitleItem hist = store.findHistoryEntry(d.item.titleId, 0, 0);
+                if (hist != null && hist.progressKnown && hist.timeSec > 10) {
+                    playBtn.setText("▶  Resume Movie");
+                } else {
+                    playBtn.setText("▶  Watch Movie");
+                }
+            }
+        }
+        genresTv.setText(d.genres);
+        genresTv.setVisibility(d.genres.isEmpty() ? View.GONE : View.VISIBLE);
+
+        metaRow.removeAllViews();
+        if (d.item != null && !d.item.year.isEmpty()) addMetaPill(d.item.year, false);
+        if (d.runtime != null && !d.runtime.isEmpty()) addMetaPill(d.runtime, false);
+        if (d.item != null && !d.item.quality.isEmpty()) addMetaPill(d.item.quality, true);
+        if (d.cert != null && !d.cert.isEmpty()) addMetaPill(d.cert, false);
+        if (d.item != null && !d.item.rating.isEmpty()) addMetaPill("★ " + d.item.rating, true);
+
+        overviewTv.setText(d.overview);
+        overviewTv.post(new Runnable() {
+            @Override
+            public void run() {
+                if (overviewTv.getLineCount() > 4) {
+                    readMoreTv.setVisibility(View.VISIBLE);
+                }
+            }
+        });
+
+        if (d.trailerUrl != null && !d.trailerUrl.isEmpty()) {
+            trailerBtn.setVisibility(View.VISIBLE);
+            trailerBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(d.trailerUrl)));
+                    } catch (ActivityNotFoundException ignored) {
+                        toast("No app available to open trailer");
+                    }
+                }
+            });
+        }
+
+        // Servers
+        if (!d.servers.isEmpty()) {
+            serversContainer.setVisibility(View.VISIBLE);
+            ServerSource pref = store.pickPreferredServer(d.servers);
+            selectedServerIndex = Math.max(0, d.servers.indexOf(pref));
+            renderServerChips();
+        } else {
+            serversContainer.setVisibility(View.GONE);
+        }
+
+        // Seasons & Episodes
+        if (!d.episodes.isEmpty() || !d.seasons.isEmpty()) {
+            episodesSection.setVisibility(View.VISIBLE);
+            renderSeasons();
+            renderEpisodes();
+        } else {
+            episodesSection.setVisibility(View.GONE);
+        }
+
+        // Cast
+        if (!d.cast.isEmpty()) {
+            castSection.setVisibility(View.VISIBLE);
+            castRow.removeAllViews();
+            for (CastMember cm : d.cast) {
+                castRow.addView(buildCastCard(cm));
+            }
+        }
+
+        // Related
+        if (!d.related.isEmpty()) {
+            relatedSection.setVisibility(View.VISIBLE);
+            relatedRow.removeAllViews();
+            int cw = GlassStyle.dp(this, 114);
+            int ch = GlassStyle.dp(this, 170);
+            for (TitleItem r : d.related) {
+                LinearLayout card = CardViews.createPosterCard(this, r, cw, ch, store);
+                LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) card.getLayoutParams();
+                lp.rightMargin = GlassStyle.dp(this, 10);
+                relatedRow.addView(card, lp);
+            }
+        }
+
+        refreshActionButtons();
+    }
+
+    private void addMetaPill(String text, boolean highlight) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextColor(highlight ? GlassStyle.COLOR_GOLD : GlassStyle.COLOR_TEXT_PRIMARY);
+        tv.setTextSize(11.5f);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setPadding(GlassStyle.dp(this, 10), GlassStyle.dp(this, 4),
+                GlassStyle.dp(this, 10), GlassStyle.dp(this, 4));
+        tv.setBackground(GlassStyle.glassPanel(this, 12,
+                highlight ? 0x26F7C948 : 0x1EFFFFFF, 0x33FFFFFF));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = GlassStyle.dp(this, 6);
+        metaRow.addView(tv, lp);
+    }
+
+    private void renderServerChips() {
+        serversRow.removeAllViews();
+        if (detail == null) {
+            return;
+        }
+        for (int i = 0; i < detail.servers.size(); i++) {
+            final int idx = i;
+            final ServerSource s = detail.servers.get(i);
+            boolean active = i == selectedServerIndex;
+            TextView chip = new TextView(this);
+            chip.setText("#" + (i + 1) + " " + s.name);
+            chip.setTextColor(Color.WHITE);
+            chip.setTextSize(12.5f);
+            chip.setTypeface(Typeface.DEFAULT_BOLD);
+            chip.setPadding(GlassStyle.dp(this, 13), GlassStyle.dp(this, 8),
+                    GlassStyle.dp(this, 13), GlassStyle.dp(this, 8));
+            chip.setBackground(active
+                    ? GlassStyle.tintedAccentButton(this, 16)
+                    : GlassStyle.glassPanel(this, 16, 0x22FFFFFF, 0x36FFFFFF));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = GlassStyle.dp(this, 8);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    selectedServerIndex = idx;
+                    store.savePreferredServer(s);
+                    renderServerChips();
+                }
+            });
+            serversRow.addView(chip, lp);
+        }
+    }
+
+    private void renderSeasons() {
+        seasonsRow.removeAllViews();
+        if (detail == null) {
+            return;
+        }
+        for (final SeasonInfo s : detail.seasons) {
+            boolean active = s.seasonNumber == detail.currentSeason;
+            TextView chip = new TextView(this);
+            chip.setText(s.label);
+            chip.setTextColor(Color.WHITE);
+            chip.setTextSize(12.5f);
+            chip.setTypeface(Typeface.DEFAULT_BOLD);
+            chip.setPadding(GlassStyle.dp(this, 13), GlassStyle.dp(this, 8),
+                    GlassStyle.dp(this, 13), GlassStyle.dp(this, 8));
+            chip.setBackground(active
+                    ? GlassStyle.tintedAccentButton(this, 16)
+                    : GlassStyle.glassPanel(this, 16, 0x22FFFFFF, 0x36FFFFFF));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = GlassStyle.dp(this, 8);
+            chip.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (s.seasonNumber != detail.currentSeason) {
+                        loadDetail(s.seasonNumber);
+                    }
+                }
+            });
+            seasonsRow.addView(chip, lp);
+        }
+    }
+
+    private void renderEpisodes() {
+        episodesList.removeAllViews();
+        if (detail == null) {
+            return;
+        }
+        final long titleId = detail.item != null ? detail.item.titleId : 0;
+        for (int i = 0; i < detail.episodes.size(); i++) {
+            final int epIdx = i;
+            final EpisodeItem ep = detail.episodes.get(i);
+
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(GlassStyle.dp(this, 10), GlassStyle.dp(this, 10),
+                    GlassStyle.dp(this, 10), GlassStyle.dp(this, 10));
+            row.setBackground(GlassStyle.glassPanel(this, 16, 0x1AFFFFFF, 0x26FFFFFF));
+
+            FrameLayout thumbBox = new FrameLayout(this);
+            thumbBox.setBackgroundColor(GlassStyle.COLOR_CARD);
+            GlassStyle.clipRounded(thumbBox, 10);
+            ImageView thumb = new ImageView(this);
+            thumb.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            thumbBox.addView(thumb, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            ImageLoader.get(this).load(ep.stillUrl, thumb, GlassStyle.dp(this, 130));
+
+            TextView badge = new TextView(this);
+            badge.setText("E" + ep.episode);
+            badge.setTextColor(Color.WHITE);
+            badge.setTextSize(10.5f);
+            badge.setTypeface(Typeface.DEFAULT_BOLD);
+            badge.setPadding(GlassStyle.dp(this, 6), GlassStyle.dp(this, 2),
+                    GlassStyle.dp(this, 6), GlassStyle.dp(this, 2));
+            badge.setBackground(GlassStyle.glassPanel(this, 8, 0xBB0A0D14, 0x33FFFFFF));
+            FrameLayout.LayoutParams bLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | Gravity.START);
+            bLp.setMargins(GlassStyle.dp(this, 5), GlassStyle.dp(this, 5), 0, 0);
+            thumbBox.addView(badge, bLp);
+
+            row.addView(thumbBox, new LinearLayout.LayoutParams(
+                    GlassStyle.dp(this, 126), GlassStyle.dp(this, 72)));
+
+            LinearLayout textCol = new LinearLayout(this);
+            textCol.setOrientation(LinearLayout.VERTICAL);
+            LinearLayout.LayoutParams tcLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            tcLp.leftMargin = GlassStyle.dp(this, 12);
+            tcLp.rightMargin = GlassStyle.dp(this, 8);
+
+            TextView epTitle = new TextView(this);
+            epTitle.setText(ep.name.isEmpty() ? ("Episode " + ep.episode) : ep.name);
+            epTitle.setTextColor(Color.WHITE);
+            epTitle.setTextSize(13.5f);
+            epTitle.setTypeface(Typeface.DEFAULT_BOLD);
+            epTitle.setMaxLines(1);
+            epTitle.setEllipsize(TextUtils.TruncateAt.END);
+            textCol.addView(epTitle);
+
+            if (!ep.runtime.isEmpty()) {
+                TextView rt = new TextView(this);
+                rt.setText(ep.runtime);
+                rt.setTextColor(GlassStyle.COLOR_TEXT_MUTED);
+                rt.setTextSize(11);
+                textCol.addView(rt);
+            }
+
+            if (!ep.overview.isEmpty()) {
+                TextView ov = new TextView(this);
+                ov.setText(ep.overview);
+                ov.setTextColor(GlassStyle.COLOR_TEXT_SECONDARY);
+                ov.setTextSize(11.5f);
+                ov.setMaxLines(2);
+                ov.setEllipsize(TextUtils.TruncateAt.END);
+                ov.setPadding(0, GlassStyle.dp(this, 2), 0, 0);
+                textCol.addView(ov);
+            }
+            row.addView(textCol, tcLp);
+
+            final ImageView eye = new ImageView(this);
+            boolean watched = titleId > 0 && store.isWatched(titleId, ep.season, ep.episode);
+            eye.setImageResource(watched ? R.drawable.ic_check : R.drawable.ic_eye);
+            eye.setColorFilter(watched ? GlassStyle.COLOR_ACCENT : 0xFF9AA3B8);
+            int pad = GlassStyle.dp(this, 7);
+            eye.setPadding(pad, pad, pad, pad);
+            eye.setBackground(GlassStyle.glassCircle(this, 0x20FFFFFF, 0x2EFFFFFF));
+            eye.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    if (titleId > 0) {
+                        boolean now = store.toggleWatched(titleId, ep.season, ep.episode);
+                        eye.setImageResource(now ? R.drawable.ic_check : R.drawable.ic_eye);
+                        eye.setColorFilter(now ? GlassStyle.COLOR_ACCENT : 0xFF9AA3B8);
+                    }
+                }
+            });
+            row.addView(eye, new LinearLayout.LayoutParams(
+                    GlassStyle.dp(this, 32), GlassStyle.dp(this, 32)));
+
+            row.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    launchEpisode(epIdx);
+                }
+            });
+
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rowLp.bottomMargin = GlassStyle.dp(this, 8);
+            episodesList.addView(row, rowLp);
+        }
+    }
+
+    private LinearLayout buildCastCard(CastMember cm) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                GlassStyle.dp(this, 84), ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.rightMargin = GlassStyle.dp(this, 10);
+        box.setLayoutParams(lp);
+
+        ImageView avatar = new ImageView(this);
+        avatar.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        avatar.setBackgroundColor(GlassStyle.COLOR_CARD);
+        GlassStyle.clipRounded(avatar, 42);
+        ImageLoader.get(this).load(cm.photoUrl, avatar, GlassStyle.dp(this, 84));
+        box.addView(avatar, new LinearLayout.LayoutParams(
+                GlassStyle.dp(this, 70), GlassStyle.dp(this, 70)));
+
+        TextView name = new TextView(this);
+        name.setText(cm.name);
+        name.setTextColor(Color.WHITE);
+        name.setTextSize(11.5f);
+        name.setTypeface(Typeface.DEFAULT_BOLD);
+        name.setGravity(Gravity.CENTER);
+        name.setMaxLines(1);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        name.setPadding(0, GlassStyle.dp(this, 5), 0, 0);
+        box.addView(name);
+
+        if (!cm.role.isEmpty()) {
+            TextView role = new TextView(this);
+            role.setText(cm.role);
+            role.setTextColor(GlassStyle.COLOR_TEXT_MUTED);
+            role.setTextSize(10.5f);
+            role.setGravity(Gravity.CENTER);
+            role.setMaxLines(1);
+            role.setEllipsize(TextUtils.TruncateAt.END);
+            box.addView(role);
+        }
+        return box;
+    }
+
+    private void launchEpisode(final int epIdx) {
+        if (detail == null || epIdx < 0 || epIdx >= detail.episodes.size()) {
+            return;
+        }
+        final EpisodeItem ep = detail.episodes.get(epIdx);
+        if (!ep.episodeServers.isEmpty()) {
+            TitleItem playItem = detail.item != null ? detail.item : new TitleItem();
+            playItem.season = ep.season;
+            playItem.episode = ep.episode;
+            playItem.episodeTitle = ep.name;
+            playItem.url = ep.url;
+            ArrayList<ServerSource> srvs = new ArrayList<ServerSource>(ep.episodeServers);
+            ServerSource pref = store.pickPreferredServer(srvs);
+            int srvIdx = Math.max(0, srvs.indexOf(pref));
+
+            Intent intent = new Intent(DetailActivity.this, PlayerActivity.class);
+            intent.putExtra(PlayerActivity.EXTRA_ITEM, playItem);
+            intent.putExtra(PlayerActivity.EXTRA_SERVERS, srvs);
+            intent.putExtra(PlayerActivity.EXTRA_SERVER_INDEX, srvIdx);
+            intent.putExtra(PlayerActivity.EXTRA_EPISODES, new ArrayList<EpisodeItem>(detail.episodes));
+            intent.putExtra(PlayerActivity.EXTRA_EPISODE_INDEX, epIdx);
+            startActivity(intent);
+            return;
+        }
+        toast("Loading S" + ep.season + " E" + ep.episode + "…");
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final TitleDetail epDetail = store.getApi().fetchDetail(ep.url, 0);
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            TitleItem playItem = epDetail.item != null ? epDetail.item : detail.item;
+                            if (playItem == null) {
+                                return;
+                            }
+                            playItem.season = ep.season;
+                            playItem.episode = ep.episode;
+                            playItem.episodeTitle = ep.name;
+                            playItem.url = ep.url;
+                            ArrayList<ServerSource> srvs = new ArrayList<ServerSource>(
+                                    !epDetail.servers.isEmpty() ? epDetail.servers : detail.servers);
+                            ServerSource pref = store.pickPreferredServer(srvs);
+                            int srvIdx = Math.max(0, srvs.indexOf(pref));
+
+                            Intent intent = new Intent(DetailActivity.this, PlayerActivity.class);
+                            intent.putExtra(PlayerActivity.EXTRA_ITEM, playItem);
+                            intent.putExtra(PlayerActivity.EXTRA_SERVERS, srvs);
+                            intent.putExtra(PlayerActivity.EXTRA_SERVER_INDEX, srvIdx);
+                            intent.putExtra(PlayerActivity.EXTRA_EPISODES,
+                                    new ArrayList<EpisodeItem>(detail.episodes));
+                            intent.putExtra(PlayerActivity.EXTRA_EPISODE_INDEX, epIdx);
+                            startActivity(intent);
+                        }
+                    });
+                } catch (Exception e) {
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            toast("Failed to load episode servers");
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private void launchPlayer(int epIdx) {
+        if (detail == null) {
+            toast("Details are still loading");
+            return;
+        }
+        if (detail.item != null && detail.item.isSeries() && !detail.episodes.isEmpty()) {
+            int matchedIdx = epIdx;
+            if (matchedIdx < 0) {
+                for (int i = 0; i < detail.episodes.size(); i++) {
+                    EpisodeItem ep = detail.episodes.get(i);
+                    if (ep.season == detail.currentSeason && ep.episode == detail.currentEpisode) {
+                        matchedIdx = i;
+                        break;
+                    }
+                }
+                if (matchedIdx < 0) {
+                    matchedIdx = 0;
+                }
+            }
+            EpisodeItem targetEp = detail.episodes.get(matchedIdx);
+            if (!detail.servers.isEmpty()
+                    && targetEp.season == detail.currentSeason
+                    && targetEp.episode == detail.currentEpisode) {
+                detail.item.season = targetEp.season;
+                detail.item.episode = targetEp.episode;
+                detail.item.episodeTitle = targetEp.name;
+                Intent intent = new Intent(this, PlayerActivity.class);
+                intent.putExtra(PlayerActivity.EXTRA_ITEM, detail.item);
+                intent.putExtra(PlayerActivity.EXTRA_SERVERS, new ArrayList<ServerSource>(detail.servers));
+                intent.putExtra(PlayerActivity.EXTRA_SERVER_INDEX, selectedServerIndex);
+                intent.putExtra(PlayerActivity.EXTRA_EPISODES, new ArrayList<EpisodeItem>(detail.episodes));
+                intent.putExtra(PlayerActivity.EXTRA_EPISODE_INDEX, matchedIdx);
+                startActivity(intent);
+                return;
+            }
+            launchEpisode(matchedIdx);
+            return;
+        }
+        if (detail.servers.isEmpty()) {
+            toast("No streaming servers available");
+            return;
+        }
+        Intent intent = new Intent(this, PlayerActivity.class);
+        intent.putExtra(PlayerActivity.EXTRA_ITEM, detail.item);
+        intent.putExtra(PlayerActivity.EXTRA_SERVERS, new ArrayList<ServerSource>(detail.servers));
+        intent.putExtra(PlayerActivity.EXTRA_SERVER_INDEX, selectedServerIndex);
+        startActivity(intent);
+    }
+
+    private int getStatusBarHeight() {
+        int resId = getResources().getIdentifier("status_bar_height", "dimen", "android");
+        return resId > 0 ? getResources().getDimensionPixelSize(resId) : GlassStyle.dp(this, 24);
+    }
+
+    private void openPlaylistPicker() {
+        final TitleItem it = activeItem();
+        if (it == null || it.titleId <= 0) {
+            return;
+        }
+        if (store.getUser() == null) {
+            toast("Sign in from Library tab to manage custom playlists");
+            return;
+        }
+        final List<PlaylistItem> pls = store.getPlaylists();
+        String[] labels = new String[pls.size() + 1];
+        for (int i = 0; i < pls.size(); i++) {
+            PlaylistItem p = pls.get(i);
+            boolean inPl = p.titleIds.contains(it.titleId);
+            labels[i] = (inPl ? "✓ " : "+ ") + p.name + " (" + p.itemCount + ")";
+        }
+        labels[pls.size()] = "+ Create New Playlist…";
+
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Save to Playlist")
+                .setItems(labels, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        if (which == pls.size()) {
+                            promptNewPlaylist(it.titleId);
+                        } else {
+                            togglePlaylistMembership(pls.get(which).id, it.titleId);
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void promptNewPlaylist(final long titleId) {
+        final EditText input = new EditText(this);
+        input.setHint("Playlist name");
+        input.setTextColor(Color.WHITE);
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("New Playlist")
+                .setView(input)
+                .setPositiveButton("Create", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        final String name = input.getText().toString().trim();
+                        if (name.isEmpty()) {
+                            return;
+                        }
+                        executor.execute(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    JSONObject res = store.getApi().createPlaylistRemote(name, titleId);
+                                    store.savePlaylists(res.optJSONArray("playlists"));
+                                    handler.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            toast("Created \"" + name + "\"");
+                                        }
+                                    });
+                                } catch (Exception e) {
+                                    handler.post(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            toast("Could not create playlist");
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void togglePlaylistMembership(final long playlistId, final long titleId) {
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final JSONObject res = store.getApi().togglePlaylistItemRemote(playlistId, titleId);
+                    store.savePlaylists(res.optJSONArray("playlists"));
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            boolean inPl = res.optBoolean("in_playlist", false);
+                            toast(inPl ? "Added to playlist" : "Removed from playlist");
+                        }
+                    });
+                } catch (Exception e) {
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            toast("Playlist update failed");
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private TitleItem activeItem() {
+        return detail != null && detail.item != null ? detail.item : previewItem;
+    }
+
+    private void refreshActionButtons() {
+        TitleItem it = activeItem();
+        if (it == null || it.titleId <= 0) {
+            return;
+        }
+        boolean inWl = store.isInWatchlist(it.titleId);
+        watchlistBtn.setImageResource(inWl ? R.drawable.ic_check : R.drawable.ic_add);
+        watchlistBtn.setColorFilter(inWl ? GlassStyle.COLOR_ACCENT : Color.WHITE);
+
+        boolean fav = store.isFavorite(it.titleId);
+        favBtn.setImageResource(fav ? R.drawable.ic_heart_filled : R.drawable.ic_heart);
+        favBtn.setColorFilter(fav ? GlassStyle.COLOR_ACCENT : Color.WHITE);
+
+        boolean watched = store.isWatched(it.titleId, 0, 0);
+        watchedBtn.setColorFilter(watched ? GlassStyle.COLOR_ACCENT : Color.WHITE);
+    }
+
+    @Override
+    public void onLibraryChanged() {
+        refreshActionButtons();
+    }
+
+    private void toast(String msg) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    protected void onDestroy() {
+        store.removeListener(this);
+        handler.removeCallbacksAndMessages(null);
+        executor.shutdownNow();
+        super.onDestroy();
+    }
+}

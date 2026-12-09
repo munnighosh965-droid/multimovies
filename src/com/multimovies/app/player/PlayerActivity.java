@@ -1,0 +1,535 @@
+package com.multimovies.app.player;
+
+import android.annotation.SuppressLint;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
+import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.webkit.CookieManager;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import com.multimovies.app.R;
+import com.multimovies.app.data.LibraryStore;
+import com.multimovies.app.model.EpisodeItem;
+import com.multimovies.app.model.ServerSource;
+import com.multimovies.app.model.TitleDetail;
+import com.multimovies.app.model.TitleItem;
+import com.multimovies.app.net.HttpClient;
+import com.multimovies.app.ui.GlassStyle;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/**
+ * Fullscreen ad-blocked player container with auto-hiding Liquid Glass server/episode bar,
+ * top-edge swipe reveal, and HTML5 fullscreen custom-view support.
+ */
+public class PlayerActivity extends Activity {
+
+    public static final String EXTRA_ITEM = "item";
+    public static final String EXTRA_SERVERS = "servers";
+    public static final String EXTRA_SERVER_INDEX = "server_index";
+    public static final String EXTRA_EPISODES = "episodes";
+    public static final String EXTRA_EPISODE_INDEX = "episode_index";
+
+    private TitleItem item;
+    private ArrayList<ServerSource> servers = new ArrayList<ServerSource>();
+    private ArrayList<EpisodeItem> episodes = new ArrayList<EpisodeItem>();
+    private int currentServerIndex = 0;
+    private int currentEpisodeIndex = -1;
+
+    private LibraryStore store;
+    private final ExecutorService bgExecutor = Executors.newSingleThreadExecutor();
+    private final Handler handler = new Handler(Looper.getMainLooper());
+
+    private FrameLayout root;
+    private WebView embedWebView;
+    private View customView;
+    private WebChromeClient.CustomViewCallback customViewCallback;
+
+    private LinearLayout topBar;
+    private ProgressBar loadingSpinner;
+    private TextView titleView;
+    private TextView serverButton;
+    private View prevEpBtn;
+    private View nextEpBtn;
+
+    private boolean isHudVisible = true;
+    private float edgeDownY = -1f;
+
+    private final Runnable hideHudTask = new Runnable() {
+        @Override
+        public void run() {
+            setHudVisible(false);
+        }
+    };
+
+    @Override
+    @SuppressWarnings("unchecked")
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON
+                | WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        applyImmersive();
+
+        store = LibraryStore.get(this);
+        Intent i = getIntent();
+        item = (TitleItem) i.getSerializableExtra(EXTRA_ITEM);
+        ArrayList<ServerSource> srvExtra = (ArrayList<ServerSource>) i.getSerializableExtra(EXTRA_SERVERS);
+        if (srvExtra != null) {
+            servers = srvExtra;
+        }
+        currentServerIndex = Math.max(0, i.getIntExtra(EXTRA_SERVER_INDEX, 0));
+        ArrayList<EpisodeItem> epExtra = (ArrayList<EpisodeItem>) i.getSerializableExtra(EXTRA_EPISODES);
+        if (epExtra != null) {
+            episodes = epExtra;
+        }
+        currentEpisodeIndex = i.getIntExtra(EXTRA_EPISODE_INDEX, -1);
+
+        if (item == null) {
+            finish();
+            return;
+        }
+
+        buildUi();
+        startCurrentServer();
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) {
+            applyImmersive();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyImmersive() {
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        | View.SYSTEM_UI_FLAG_FULLSCREEN
+                        | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+    }
+
+    private void buildUi() {
+        root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+
+        loadingSpinner = new ProgressBar(this);
+        root.addView(loadingSpinner, new FrameLayout.LayoutParams(
+                GlassStyle.dp(this, 42), GlassStyle.dp(this, 42), Gravity.CENTER));
+
+        topBar = new LinearLayout(this);
+        topBar.setOrientation(LinearLayout.HORIZONTAL);
+        topBar.setGravity(Gravity.CENTER_VERTICAL);
+        topBar.setPadding(GlassStyle.dp(this, 14), GlassStyle.dp(this, 10),
+                GlassStyle.dp(this, 14), GlassStyle.dp(this, 10));
+        topBar.setBackground(GlassStyle.glassPanel(this, 18, 0xCC10141D, 0x3AFFFFFF));
+
+        ImageView backBtn = makeIconButton(R.drawable.ic_back, 36);
+        backBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                finish();
+            }
+        });
+        topBar.addView(backBtn);
+
+        titleView = new TextView(this);
+        titleView.setTextColor(Color.WHITE);
+        titleView.setTextSize(15);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        titleView.setMaxLines(1);
+        titleView.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        titleLp.leftMargin = GlassStyle.dp(this, 12);
+        titleLp.rightMargin = GlassStyle.dp(this, 10);
+        topBar.addView(titleView, titleLp);
+
+        prevEpBtn = makeIconButton(R.drawable.ic_skip_prev, 34);
+        prevEpBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                switchEpisode(-1);
+            }
+        });
+        topBar.addView(prevEpBtn);
+
+        nextEpBtn = makeIconButton(R.drawable.ic_skip_next, 34);
+        LinearLayout.LayoutParams neLp = new LinearLayout.LayoutParams(
+                GlassStyle.dp(this, 34), GlassStyle.dp(this, 34));
+        neLp.leftMargin = GlassStyle.dp(this, 8);
+        nextEpBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                switchEpisode(1);
+            }
+        });
+        topBar.addView(nextEpBtn, neLp);
+
+        serverButton = new TextView(this);
+        serverButton.setText("Server");
+        serverButton.setTextColor(Color.WHITE);
+        serverButton.setTextSize(12);
+        serverButton.setTypeface(Typeface.DEFAULT_BOLD);
+        serverButton.setPadding(GlassStyle.dp(this, 12), GlassStyle.dp(this, 7),
+                GlassStyle.dp(this, 12), GlassStyle.dp(this, 7));
+        serverButton.setBackground(GlassStyle.glassPanel(this, 14, 0x26FFFFFF, 0x44FFFFFF));
+        LinearLayout.LayoutParams srvLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        srvLp.leftMargin = GlassStyle.dp(this, 8);
+        serverButton.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showServerPicker();
+            }
+        });
+        topBar.addView(serverButton, srvLp);
+
+        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP);
+        topLp.setMargins(GlassStyle.dp(this, 16), GlassStyle.dp(this, 12),
+                GlassStyle.dp(this, 16), 0);
+        root.addView(topBar, topLp);
+
+        setContentView(root);
+        refreshHeaderLabels();
+    }
+
+    private ImageView makeIconButton(int drawableRes, int sizeDp) {
+        ImageView iv = new ImageView(this);
+        iv.setImageResource(drawableRes);
+        int pad = GlassStyle.dp(this, sizeDp / 4);
+        iv.setPadding(pad, pad, pad, pad);
+        iv.setBackground(GlassStyle.glassCircle(this, 0x30FFFFFF, 0x40FFFFFF));
+        iv.setLayoutParams(new LinearLayout.LayoutParams(
+                GlassStyle.dp(this, sizeDp), GlassStyle.dp(this, sizeDp)));
+        return iv;
+    }
+
+    private void refreshHeaderLabels() {
+        StringBuilder sb = new StringBuilder(item.title != null ? item.title : "Playing");
+        if (item.isSeries() && item.season > 0 && item.episode > 0) {
+            sb.append(" · S").append(item.season).append(" E").append(item.episode);
+            if (item.episodeTitle != null && !item.episodeTitle.isEmpty()) {
+                sb.append(" · ").append(item.episodeTitle);
+            }
+        }
+        titleView.setText(sb.toString());
+
+        if (currentServerIndex >= 0 && currentServerIndex < servers.size()) {
+            ServerSource srv = servers.get(currentServerIndex);
+            serverButton.setText("#" + (currentServerIndex + 1) + " " + srv.name);
+        }
+
+        boolean hasPrev = episodes != null && currentEpisodeIndex > 0;
+        boolean hasNext = episodes != null && currentEpisodeIndex >= 0 && currentEpisodeIndex < episodes.size() - 1;
+        prevEpBtn.setVisibility(hasPrev ? View.VISIBLE : View.GONE);
+        nextEpBtn.setVisibility(hasNext ? View.VISIBLE : View.GONE);
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private void startCurrentServer() {
+        refreshHeaderLabels();
+        if (servers.isEmpty()) {
+            loadingSpinner.setVisibility(View.GONE);
+            Toast.makeText(this, "No streaming servers available", Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (currentServerIndex < 0 || currentServerIndex >= servers.size()) {
+            currentServerIndex = 0;
+        }
+        ServerSource server = servers.get(currentServerIndex);
+        store.savePreferredServer(server);
+
+        tearDownWebView();
+        loadingSpinner.setVisibility(View.VISIBLE);
+
+        embedWebView = new WebView(this);
+        embedWebView.setBackgroundColor(Color.BLACK);
+        WebSettings s = embedWebView.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setJavaScriptCanOpenWindowsAutomatically(false);
+        s.setSupportMultipleWindows(false);
+        s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        s.setUserAgentString(HttpClient.USER_AGENT);
+
+        CookieManager.getInstance().setAcceptCookie(true);
+        CookieManager.getInstance().setAcceptThirdPartyCookies(embedWebView, true);
+
+        embedWebView.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message msg) {
+                return false;
+            }
+
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback callback) {
+                if (customView != null) {
+                    callback.onCustomViewHidden();
+                    return;
+                }
+                customView = view;
+                customViewCallback = callback;
+                view.setBackgroundColor(Color.BLACK);
+                setHudVisible(false);
+                if (embedWebView != null) {
+                    embedWebView.setVisibility(View.GONE);
+                }
+                root.addView(view, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                applyImmersive();
+            }
+
+            @Override
+            public void onHideCustomView() {
+                exitCustomFullscreen();
+            }
+        });
+
+        embedWebView.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (AdBlocker.isBlocked(uri)) {
+                    return true;
+                }
+                String scheme = uri != null && uri.getScheme() != null
+                        ? uri.getScheme().toLowerCase(Locale.US) : "";
+                return !"http".equals(scheme) && !"https".equals(scheme);
+            }
+
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return AdBlocker.isBlocked(request.getUrl()) ? AdBlocker.emptyResponse() : null;
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                loadingSpinner.setVisibility(View.GONE);
+                view.evaluateJavascript(AdBlocker.EMBED_CLEAN_JS, null);
+            }
+        });
+
+        root.addView(embedWebView, 0, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        Map<String, String> headers = new HashMap<String, String>();
+        headers.put("Referer", HttpClient.BASE_URL + "/");
+        embedWebView.loadUrl(server.url, headers);
+
+        item.progressKnown = false;
+        store.rememberHistory(item, false);
+        setHudVisible(true);
+    }
+
+    private void showServerPicker() {
+        if (servers.isEmpty()) {
+            return;
+        }
+        String[] labels = new String[servers.size()];
+        for (int i = 0; i < servers.size(); i++) {
+            ServerSource s = servers.get(i);
+            labels[i] = "#" + (i + 1) + "  " + s.name + "  (" + s.quality + ")";
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Select Server")
+                .setSingleChoiceItems(labels, currentServerIndex, new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        dialog.dismiss();
+                        if (which != currentServerIndex) {
+                            currentServerIndex = which;
+                            startCurrentServer();
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private void switchEpisode(int delta) {
+        if (episodes == null || currentEpisodeIndex < 0) {
+            return;
+        }
+        int nextIdx = currentEpisodeIndex + delta;
+        if (nextIdx < 0 || nextIdx >= episodes.size()) {
+            return;
+        }
+        final EpisodeItem ep = episodes.get(nextIdx);
+        currentEpisodeIndex = nextIdx;
+        item.season = ep.season;
+        item.episode = ep.episode;
+        item.episodeTitle = ep.name;
+        item.url = ep.url;
+        item.timeSec = 0;
+        item.progressKnown = false;
+
+        if (!ep.episodeServers.isEmpty()) {
+            servers = new ArrayList<ServerSource>(ep.episodeServers);
+            ServerSource pref = store.pickPreferredServer(servers);
+            currentServerIndex = Math.max(0, servers.indexOf(pref));
+            startCurrentServer();
+            return;
+        }
+
+        tearDownWebView();
+        loadingSpinner.setVisibility(View.VISIBLE);
+        refreshHeaderLabels();
+
+        bgExecutor.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final TitleDetail detail = store.getApi().fetchDetail(ep.url, 0);
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (detail != null && !detail.servers.isEmpty()) {
+                                servers = new ArrayList<ServerSource>(detail.servers);
+                                ServerSource pref = store.pickPreferredServer(servers);
+                                currentServerIndex = Math.max(0, servers.indexOf(pref));
+                            }
+                            startCurrentServer();
+                        }
+                    });
+                } catch (Exception e) {
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            loadingSpinner.setVisibility(View.GONE);
+                            Toast.makeText(PlayerActivity.this,
+                                    "Could not load episode servers", Toast.LENGTH_SHORT).show();
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private void setHudVisible(boolean visible) {
+        isHudVisible = visible;
+        topBar.setVisibility(visible ? View.VISIBLE : View.GONE);
+        handler.removeCallbacks(hideHudTask);
+        if (visible && customView == null) {
+            handler.postDelayed(hideHudTask, 2200L);
+        }
+    }
+
+    private void exitCustomFullscreen() {
+        if (customView == null) {
+            return;
+        }
+        root.removeView(customView);
+        customView = null;
+        if (embedWebView != null) {
+            embedWebView.setVisibility(View.VISIBLE);
+        }
+        applyImmersive();
+        WebChromeClient.CustomViewCallback cb = customViewCallback;
+        customViewCallback = null;
+        if (cb != null) {
+            cb.onCustomViewHidden();
+        }
+    }
+
+    private void tearDownWebView() {
+        exitCustomFullscreen();
+        if (embedWebView != null) {
+            ViewGroup p = (ViewGroup) embedWebView.getParent();
+            if (p != null) {
+                p.removeView(embedWebView);
+            }
+            embedWebView.stopLoading();
+            embedWebView.destroy();
+            embedWebView = null;
+        }
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (customView == null && !isHudVisible) {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    edgeDownY = ev.getY() <= GlassStyle.dp(this, 36) ? ev.getY() : -1f;
+                    break;
+                case MotionEvent.ACTION_MOVE:
+                    if (edgeDownY >= 0f && (ev.getY() - edgeDownY) > GlassStyle.dp(this, 24)) {
+                        edgeDownY = -1f;
+                        setHudVisible(true);
+                    }
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    edgeDownY = -1f;
+                    break;
+            }
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (customView != null) {
+            exitCustomFullscreen();
+            return;
+        }
+        super.onBackPressed();
+    }
+
+    @Override
+    protected void onPause() {
+        if (embedWebView != null) {
+            embedWebView.onPause();
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (embedWebView != null) {
+            embedWebView.onResume();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        tearDownWebView();
+        bgExecutor.shutdownNow();
+        super.onDestroy();
+    }
+}

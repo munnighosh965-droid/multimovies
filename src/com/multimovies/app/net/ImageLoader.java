@@ -1,0 +1,191 @@
+package com.multimovies.app.net;
+
+import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.LruCache;
+import android.widget.ImageView;
+
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Two-tier memory + disk bitmap loader with downsampling and view-tag safety. */
+public class ImageLoader {
+
+    private static volatile ImageLoader instance;
+
+    private final LruCache<String, Bitmap> memoryCache;
+    private final File diskDir;
+    private final ExecutorService executor = Executors.newFixedThreadPool(4);
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+
+    private ImageLoader(Context context) {
+        int maxKb = (int) (Runtime.getRuntime().maxMemory() / 1024L);
+        int cacheKb = Math.max(4096, maxKb / 7);
+        this.memoryCache = new LruCache<String, Bitmap>(cacheKb) {
+            @Override
+            protected int sizeOf(String key, Bitmap value) {
+                return value.getByteCount() / 1024;
+            }
+        };
+        this.diskDir = new File(context.getApplicationContext().getCacheDir(), "mm_img_cache");
+        if (!diskDir.exists()) {
+            diskDir.mkdirs();
+        }
+    }
+
+    public static ImageLoader get(Context context) {
+        if (instance == null) {
+            synchronized (ImageLoader.class) {
+                if (instance == null) {
+                    instance = new ImageLoader(context);
+                }
+            }
+        }
+        return instance;
+    }
+
+    public void load(final String url, final ImageView target, final int maxWidthPx) {
+        if (target == null) {
+            return;
+        }
+        target.setTag(url);
+        if (url == null || url.isEmpty()) {
+            target.setImageDrawable(null);
+            return;
+        }
+        final String key = url + "#" + maxWidthPx;
+        Bitmap mem = memoryCache.get(key);
+        if (mem != null && !mem.isRecycled()) {
+            target.setAlpha(1f);
+            target.setImageBitmap(mem);
+            return;
+        }
+        target.setImageDrawable(null);
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final Bitmap bmp = fetchOrReadDisk(url, maxWidthPx);
+                if (bmp != null) {
+                    memoryCache.put(key, bmp);
+                }
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        Object currentTag = target.getTag();
+                        if (url.equals(currentTag) && bmp != null && !bmp.isRecycled()) {
+                            target.setAlpha(0f);
+                            target.setImageBitmap(bmp);
+                            target.animate().alpha(1f).setDuration(150).start();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private Bitmap fetchOrReadDisk(String urlString, int maxWidthPx) {
+        File cachedFile = new File(diskDir, hash(urlString));
+        if (cachedFile.exists() && cachedFile.length() > 0) {
+            Bitmap fromDisk = decodeSampledFile(cachedFile, maxWidthPx);
+            if (fromDisk != null) {
+                return fromDisk;
+            }
+        }
+        HttpURLConnection conn = null;
+        try {
+            URL url = new URL(urlString);
+            conn = (HttpURLConnection) url.openConnection();
+            conn.setConnectTimeout(9000);
+            conn.setReadTimeout(12000);
+            conn.setRequestProperty("User-Agent", HttpClient.USER_AGENT);
+            conn.setRequestProperty("Referer", HttpClient.BASE_URL + "/");
+            if (conn.getResponseCode() != 200) {
+                return null;
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            byte[] buf = new byte[8192];
+            int n;
+            try (InputStream is = conn.getInputStream()) {
+                while ((n = is.read(buf)) != -1) {
+                    baos.write(buf, 0, n);
+                }
+            }
+            byte[] raw = baos.toByteArray();
+            if (raw.length == 0) {
+                return null;
+            }
+            try (FileOutputStream fos = new FileOutputStream(cachedFile)) {
+                fos.write(raw);
+            } catch (Exception ignored) {
+            }
+            return decodeSampledBytes(raw, maxWidthPx);
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            if (conn != null) {
+                conn.disconnect();
+            }
+        }
+    }
+
+    private static Bitmap decodeSampledFile(File file, int maxWidthPx) {
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+            opts.inSampleSize = computeSampleSize(opts.outWidth, maxWidthPx);
+            opts.inJustDecodeBounds = false;
+            return BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static Bitmap decodeSampledBytes(byte[] data, int maxWidthPx) {
+        try {
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+            opts.inSampleSize = computeSampleSize(opts.outWidth, maxWidthPx);
+            opts.inJustDecodeBounds = false;
+            return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static int computeSampleSize(int width, int maxWidthPx) {
+        int sample = 1;
+        if (maxWidthPx > 0 && width > maxWidthPx) {
+            while ((width / sample) > maxWidthPx * 1.4f) {
+                sample *= 2;
+            }
+        }
+        return Math.max(1, sample);
+    }
+
+    private static String hash(String s) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] digest = md.digest(s.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                hex.append(String.format("%02x", b & 0xff));
+            }
+            return hex.toString();
+        } catch (Exception e) {
+            return String.valueOf(s.hashCode());
+        }
+    }
+}
