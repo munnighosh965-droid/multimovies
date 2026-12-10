@@ -26,10 +26,8 @@ import com.multimovies.app.net.ImageLoader;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 
 /**
@@ -55,6 +53,7 @@ public class RoundPosterWellView extends View {
     }
 
     private static final float STEP_THETA = 0.42f; // ~24 deg per column so curved dome fills viewport edge-to-edge
+    private static final int MAX_PENDING_WALL = 36;
 
     private final ImageLoader imageLoader;
     private final int touchSlop;
@@ -63,9 +62,10 @@ public class RoundPosterWellView extends View {
     private boolean multiTouch;
 
     private final List<TitleItem> catalogItems = new ArrayList<TitleItem>();
-    private final Map<Long, Integer> cellToCatalogIdx = new HashMap<Long, Integer>();
+    private final android.util.LruCache<Long, Integer> cellToCatalogIdx =
+            new android.util.LruCache<Long, Integer>(1024);
     private final List<VisiblePanel> drawPanels = new ArrayList<VisiblePanel>(48);
-    private final android.util.LruCache<String, Long> retryAfter = new android.util.LruCache<>(64);
+    private final android.util.LruCache<String, Long> retryAfter = new android.util.LruCache<>(96);
     private final Set<String> pendingUrls = new HashSet<String>();
 
     private final Camera camera3d = new Camera();
@@ -113,7 +113,7 @@ public class RoundPosterWellView extends View {
         super(context);
         this.imageLoader = ImageLoader.get(context);
         this.touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
-        setLayerType(LAYER_TYPE_HARDWARE, null);
+        setLayerType(LAYER_TYPE_NONE, null);
         scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
             public boolean onScale(ScaleGestureDetector detector) {
@@ -147,7 +147,7 @@ public class RoundPosterWellView extends View {
 
     public void clearAll() {
         catalogItems.clear();
-        cellToCatalogIdx.clear();
+        cellToCatalogIdx.evictAll();
         drawPanels.clear();
         nextAssignIdx = 0;
         lastMoreReqCount = -1;
@@ -189,9 +189,6 @@ public class RoundPosterWellView extends View {
         }
         int chosen = nextAssignIdx % total;
         nextAssignIdx++;
-        if (cellToCatalogIdx.size() > 600) {
-            cellToCatalogIdx.clear();
-        }
         cellToCatalogIdx.put(key, chosen);
 
         if (listener != null && nextAssignIdx >= Math.max(12, total - 36) && lastMoreReqCount != total) {
@@ -215,19 +212,21 @@ public class RoundPosterWellView extends View {
         return (item.poster != null && !item.poster.isEmpty()) ? item.poster : item.backdrop;
     }
 
-    private int thumbnailWidth() {
-        return Math.max(96, Math.min(342, Math.round(getWidth() * .305f)));
+    public int getThumbnailWidth() {
+        int w = cachedW > 0 ? cachedW
+                : (getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels);
+        return Math.max(96, Math.min(342, Math.round(w * .305f)));
     }
 
-    private void requestBitmapIfNeeded(final String url) {
-        if (url.isEmpty() || pendingUrls.size() >= 4 || pendingUrls.contains(url)) return;
-        if (imageLoader.getCachedBitmap(url, thumbnailWidth()) != null) return;
+    private void requestBitmapIfNeeded(final String url, final int thumbWidth, int priority) {
+        if (url.isEmpty() || pendingUrls.size() >= MAX_PENDING_WALL || pendingUrls.contains(url)) return;
+        if (imageLoader.getCachedBitmap(url, thumbWidth) != null) return;
         Long retry = retryAfter.get(url);
         if (retry != null && SystemClock.uptimeMillis() < retry) return;
         pendingUrls.add(url);
-        imageLoader.loadBitmap(url, thumbnailWidth(), (loadedUrl, bitmap) -> {
+        imageLoader.loadBitmapPrioritized(url, thumbWidth, priority, (loadedUrl, bitmap) -> {
             pendingUrls.remove(loadedUrl);
-            if (bitmap == null) retryAfter.put(loadedUrl, SystemClock.uptimeMillis() + 30000L);
+            if (bitmap == null) retryAfter.put(loadedUrl, SystemClock.uptimeMillis() + 4000L);
             postInvalidateOnAnimation();
         });
     }
@@ -304,6 +303,15 @@ public class RoundPosterWellView extends View {
                 velCol = colStep * 0.72f;
                 velRow = rowStep * 0.72f;
                 invalidate();
+                return true;
+
+            case MotionEvent.ACTION_POINTER_UP:
+                if (ev.getPointerCount() == 2) {
+                    int remain = (ev.getActionIndex() == 0) ? 1 : 0;
+                    lastMoveX = ev.getX(remain);
+                    lastMoveY = ev.getY(remain);
+                    multiTouch = false;
+                }
                 return true;
 
             case MotionEvent.ACTION_UP:
@@ -473,11 +481,21 @@ public class RoundPosterWellView extends View {
         }
 
         Collections.sort(drawPanels, depthComparator);
-        for (int i = drawPanels.size() - 1; i >= 0 && pendingUrls.size() < 4; i--) {
+        final int thumbW = getThumbnailWidth();
+        // Priority 1: Visible dome panels (front center outward)
+        for (int i = drawPanels.size() - 1; i >= 0 && pendingUrls.size() < MAX_PENDING_WALL; i--) {
             VisiblePanel panel = drawPanels.get(i);
             if (panel.screenY + panel.halfH > 0 && panel.screenY - panel.halfH < h
                     && panel.screenX + panel.halfW > 0 && panel.screenX - panel.halfW < w) {
-                requestBitmapIfNeeded(bestPosterUrl(panel.item));
+                requestBitmapIfNeeded(bestPosterUrl(panel.item), thumbW, ImageLoader.PRIORITY_VISIBLE);
+            }
+        }
+        // Priority 2: Adjacent off-screen ring panels ready before swipe reveals them
+        for (int i = drawPanels.size() - 1; i >= 0 && pendingUrls.size() < MAX_PENDING_WALL; i--) {
+            VisiblePanel panel = drawPanels.get(i);
+            if (panel.screenY + panel.halfH <= 0 || panel.screenY - panel.halfH >= h
+                    || panel.screenX + panel.halfW <= 0 || panel.screenX - panel.halfW >= w) {
+                requestBitmapIfNeeded(bestPosterUrl(panel.item), thumbW, ImageLoader.PRIORITY_PRELOAD);
             }
         }
 
@@ -497,7 +515,7 @@ public class RoundPosterWellView extends View {
             canvas.drawRect(dstRect, cardFillPaint);
 
             String url = bestPosterUrl(vp.item);
-            Bitmap bmp = url.isEmpty() ? null : imageLoader.getCachedBitmap(url, thumbnailWidth());
+            Bitmap bmp = url.isEmpty() ? null : imageLoader.getCachedBitmap(url, thumbW);
             if (bmp != null && !bmp.isRecycled()) {
                 int bw = bmp.getWidth();
                 int bh = bmp.getHeight();

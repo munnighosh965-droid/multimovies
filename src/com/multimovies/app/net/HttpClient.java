@@ -46,7 +46,7 @@ public class HttpClient {
 
     static {
         System.setProperty("http.keepAlive", "true");
-        System.setProperty("http.maxConnections", "16");
+        System.setProperty("http.maxConnections", "48");
     }
 
     private final AppCookieStore cookieStore;

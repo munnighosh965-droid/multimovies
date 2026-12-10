@@ -24,6 +24,7 @@ import com.multimovies.app.model.HomeFeed;
 import com.multimovies.app.model.TitleItem;
 import com.multimovies.app.net.ImageLoader;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -164,6 +165,9 @@ public class HomeTabView extends FrameLayout
                     // Other providers can still populate Home.
                 }
                 final HomeFeed response = result;
+                if (response != null) {
+                    preloadHomeArtwork(response);
+                }
                 handler.post(() -> {
                     if (request != feedRequest) return;
                     finished[0]++;
@@ -459,7 +463,18 @@ public class HomeTabView extends FrameLayout
         }
         heroIndex = index;
         TitleItem item = heroSlides.get(index);
-        ImageLoader.get(getContext()).load(item.backdrop == null || item.backdrop.isEmpty() ? item.poster : item.backdrop, heroBackdrop, 960);
+        ImageLoader loader = ImageLoader.get(getContext());
+        loader.load(item.backdrop == null || item.backdrop.isEmpty() ? item.poster : item.backdrop, heroBackdrop, 960);
+        if (heroSlides.size() > 1) {
+            List<String> nextHeroUrls = new ArrayList<String>(2);
+            for (int step = 1; step <= 2 && step < heroSlides.size(); step++) {
+                TitleItem nextItem = heroSlides.get((index + step) % heroSlides.size());
+                String u = (nextItem.backdrop != null && !nextItem.backdrop.isEmpty())
+                        ? nextItem.backdrop : nextItem.poster;
+                if (u != null && !u.isEmpty()) nextHeroUrls.add(u);
+            }
+            loader.preload(nextHeroUrls, 960, ImageLoader.PRIORITY_PRELOAD);
+        }
         heroKicker.setText(item.catalogSourceLabel());
         heroTitle.setText(item.title);
 
@@ -488,6 +503,29 @@ public class HomeTabView extends FrameLayout
             lp.rightMargin = GlassStyle.dp(getContext(), 3);
             heroDotsRow.addView(dot, lp);
         }
+    }
+
+    private void preloadHomeArtwork(HomeFeed f) {
+        ImageLoader loader = ImageLoader.get(getContext());
+        int cardW = GlassStyle.dp(getContext(), 116);
+        List<String> heroUrls = new ArrayList<String>(3);
+        for (int i = 0; i < f.heroSlides.size() && i < 3; i++) {
+            TitleItem h = f.heroSlides.get(i);
+            String u = (h.backdrop != null && !h.backdrop.isEmpty()) ? h.backdrop : h.poster;
+            if (u != null && !u.isEmpty()) heroUrls.add(u);
+        }
+        loader.preload(heroUrls, 960, ImageLoader.PRIORITY_VISIBLE);
+
+        List<String> posterUrls = new ArrayList<String>(24);
+        for (HomeFeed.Shelf s : f.shelves) {
+            for (int i = 0; i < s.items.size() && posterUrls.size() < 24; i++) {
+                TitleItem it = s.items.get(i);
+                String u = (it.poster != null && !it.poster.isEmpty()) ? it.poster : it.backdrop;
+                if (u != null && !u.isEmpty()) posterUrls.add(u);
+            }
+            if (posterUrls.size() >= 24) break;
+        }
+        loader.preload(posterUrls, cardW, ImageLoader.PRIORITY_PRELOAD);
     }
 
     private void refreshHeroSaveIcon(TitleItem item) {

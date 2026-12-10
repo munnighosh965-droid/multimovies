@@ -8,19 +8,15 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ProgressBar;
-import android.widget.LinearLayout;
-import android.widget.TextView;
 
 import com.multimovies.app.data.LibraryStore;
 import com.multimovies.app.model.CatalogPage;
 import com.multimovies.app.model.TitleItem;
+import com.multimovies.app.net.ImageLoader;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -115,33 +111,10 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
         addView(rotundaView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        LinearLayout zoomControls = new LinearLayout(ctx);
-        zoomControls.setBackground(GlassStyle.glassPanel(ctx, 24, 0xDA151923, 0x66FFFFFF));
-        addZoomButton(zoomControls, "−", "Zoom out", 0.8f);
-        addZoomButton(zoomControls, "+", "Zoom in", 1.25f);
-        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
-        position.topMargin = GlassStyle.statusBarHeight(ctx) + GlassStyle.dp(ctx, 8);
-        position.rightMargin = GlassStyle.dp(ctx, 12);
-        addView(zoomControls, position);
-
         progressBar = new ProgressBar(ctx);
         progressBar.setVisibility(View.GONE);
         addView(progressBar, new FrameLayout.LayoutParams(
                 GlassStyle.dp(ctx, 36), GlassStyle.dp(ctx, 36), Gravity.CENTER));
-    }
-
-    private void addZoomButton(LinearLayout controls, String symbol, String label, float factor) {
-        TextView button = new TextView(getContext());
-        button.setText(symbol);
-        button.setTextSize(23);
-        button.setTextColor(android.graphics.Color.WHITE);
-        button.setGravity(Gravity.CENTER);
-        button.setContentDescription(label);
-        button.setFocusable(true);
-        button.setOnClickListener(v -> rotundaView.zoomBy(factor));
-        int size = GlassStyle.dp(getContext(), 48);
-        controls.addView(button, new LinearLayout.LayoutParams(size, size));
     }
 
     /** External navigation entrypoint when HomeTabView network/shelf cards open Explore (keeps all three sources merged). */
@@ -180,8 +153,132 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
             seenKeys.clear();
             catalog = new com.multimovies.app.model.SourceCatalog();
             rotundaView.clearAll();
+            fetchInitialFast();
+            return;
         }
-        fetchNextBatch(reset, 3);
+        fetchNextBatch(false, 2);
+    }
+
+    private void fetchInitialFast() {
+        final int token = loadToken;
+        isLoading = true;
+        progressBar.setVisibility(View.VISIBLE);
+
+        final String mmPath = activeMmPath;
+        final String mnPath = activeMnPath;
+        final String hdpPath = activeHdpPath;
+        final int totalSources = (mmPath != null ? 1 : 0)
+                + (mnPath != null ? 1 : 0)
+                + (hdpPath != null ? 1 : 0);
+        if (totalSources == 0) {
+            isLoading = false;
+            progressBar.setVisibility(View.GONE);
+            return;
+        }
+
+        final int[] settled = {0};
+        SourceFetcher[] fetchers = new SourceFetcher[]{
+                mmPath == null ? null : new SourceFetcher() {
+                    @Override public CatalogPage fetch(int p) throws Exception {
+                        return store.getApi().fetchCatalog(mmPath, p);
+                    }
+                },
+                mnPath == null ? null : new SourceFetcher() {
+                    @Override public CatalogPage fetch(int p) throws Exception {
+                        return store.getMovieNationApi().fetchCatalog(mnPath, p);
+                    }
+                },
+                hdpPath == null ? null : new SourceFetcher() {
+                    @Override public CatalogPage fetch(int p) throws Exception {
+                        return store.getHdPlay4uApi().fetchCatalog(hdpPath, p);
+                    }
+                }
+        };
+
+        for (int i = 0; i < fetchers.length; i++) {
+            final int srcIdx = i;
+            final SourceFetcher f = fetchers[i];
+            if (f == null) continue;
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    CatalogPage cp = null;
+                    try {
+                        cp = f.fetch(1);
+                    } catch (Exception ignored) {
+                    }
+                    final CatalogPage pageRes = cp;
+                    if (pageRes != null && !pageRes.items.isEmpty()) {
+                        int prio = isShown() ? ImageLoader.PRIORITY_VISIBLE : ImageLoader.PRIORITY_PREFETCH;
+                        preloadPosters(pageRes.items, 28, prio);
+                    }
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (token != loadToken) return;
+                            if (pageRes != null && !pageRes.items.isEmpty()) {
+                                updateSourcePaging(srcIdx, pageRes);
+                                int count = 0;
+                                for (TitleItem item : pageRes.items) {
+                                    if (isUniqueAndValid(item)) {
+                                        catalog.add(item);
+                                        count++;
+                                    }
+                                }
+                                if (count > 0) {
+                                    progressBar.setVisibility(View.GONE);
+                                    rotundaView.setCatalog(catalog.results());
+                                }
+                            } else {
+                                disableSourcePaging(srcIdx);
+                            }
+                            if (++settled[0] >= totalSources) {
+                                isLoading = false;
+                                progressBar.setVisibility(View.GONE);
+                                if (hasMorePages()) {
+                                    fetchNextBatch(false, 2);
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    private void updateSourcePaging(int srcIdx, CatalogPage cp) {
+        if (srcIdx == 0) {
+            mmHasNext = cp.hasNext;
+            mmNextPage = Math.max(2, cp.currentPage + 1);
+            mmTotalPages = Math.max(mmTotalPages, cp.totalPages);
+        } else if (srcIdx == 1) {
+            mnHasNext = cp.hasNext;
+            mnNextPage = Math.max(2, cp.currentPage + 1);
+            mnTotalPages = Math.max(mnTotalPages, cp.totalPages);
+        } else {
+            hdpHasNext = cp.hasNext;
+            hdpNextPage = Math.max(2, cp.currentPage + 1);
+            hdpTotalPages = Math.max(hdpTotalPages, cp.totalPages);
+        }
+    }
+
+    private void disableSourcePaging(int srcIdx) {
+        if (srcIdx == 0) mmHasNext = false;
+        else if (srcIdx == 1) mnHasNext = false;
+        else hdpHasNext = false;
+    }
+
+    private void preloadPosters(List<TitleItem> items, int cap, int priority) {
+        if (items == null || items.isEmpty()) return;
+        int limit = Math.min(cap, items.size());
+        List<String> urls = new ArrayList<String>(limit);
+        for (int i = 0; i < limit; i++) {
+            TitleItem item = items.get(i);
+            if (item == null) continue;
+            String url = (item.poster != null && !item.poster.isEmpty()) ? item.poster : item.backdrop;
+            if (url != null && !url.isEmpty()) urls.add(url);
+        }
+        ImageLoader.get(getContext()).preload(urls, rotundaView.getThumbnailWidth(), priority);
     }
 
     private boolean hasMorePages() {
@@ -291,6 +388,9 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
                 final SourceBatch mnBatch = collectPageFutures(fetchMn, mnFutures, mnStart, mnKnownTotal);
                 final SourceBatch hdpBatch = collectPageFutures(fetchHdp, hdpFutures, hdpStart, hdpKnownTotal);
 
+                final List<TitleItem> added = collectInterleavedUnique(mmBatch.items, mnBatch.items, hdpBatch.items);
+                preloadPosters(added, 36, ImageLoader.PRIORITY_PREFETCH);
+
                 handler.post(new Runnable() {
                     @Override
                     public void run() {
@@ -316,7 +416,6 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
                             hdpTotalPages = hdpBatch.totalPages;
                         }
 
-                        List<TitleItem> added = collectInterleavedUnique(mmBatch.items, mnBatch.items, hdpBatch.items);
                         for (TitleItem listing : added) catalog.add(listing);
                         rotundaView.setCatalog(catalog.results());
                     }

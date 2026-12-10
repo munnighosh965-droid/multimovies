@@ -3,14 +3,6 @@ package com.multimovies.app.net;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
-import android.graphics.Rect;
-import android.view.View;
-import android.view.ViewTreeObserver;
-import java.lang.ref.WeakReference;
-import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.LruCache;
@@ -18,44 +10,121 @@ import android.widget.ImageView;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.lang.ref.WeakReference;
 import java.net.HttpURLConnection;
 import java.net.URL;
-
-
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.PriorityBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
-/** Memory-only remote bitmap loader with downsampling and view-tag safety. */
+/**
+ * High-speed 3-tier prioritized image loader:
+ * L1 large RGB_565 RAM LruCache + L2 bounded async disk cache + L3 18-worker keep-alive priority pool.
+ */
 public class ImageLoader {
 
     public interface BitmapCallback {
         void onBitmap(String url, Bitmap bitmap);
     }
 
+    public static final int PRIORITY_VISIBLE = 0;
+    public static final int PRIORITY_PRELOAD = 10;
+    public static final int PRIORITY_PREFETCH = 20;
+
+    private static final int WORKER_THREADS = 18;
+    private static final int DISK_MAX_FILES = 1500;
+    private static final long DISK_MAX_BYTES = 48L * 1024L * 1024L;
+    private static final int MAX_PENDING_DISK_WRITES = 96;
+
+    static {
+        System.setProperty("http.keepAlive", "true");
+        System.setProperty("http.maxConnections", "48");
+    }
+
     private static volatile ImageLoader instance;
 
+    private static final class InFlightEntry {
+        final List<BitmapCallback> callbacks = new ArrayList<BitmapCallback>(2);
+        final AtomicInteger priority;
+
+        InFlightEntry(int priority) {
+            this.priority = new AtomicInteger(priority);
+        }
+    }
+
+    private static final class PriorityTask implements Runnable, Comparable<PriorityTask> {
+        final int priority;
+        final long seq;
+        final Runnable body;
+
+        PriorityTask(int priority, long seq, Runnable body) {
+            this.priority = priority;
+            this.seq = seq;
+            this.body = body;
+        }
+
+        @Override
+        public void run() {
+            body.run();
+        }
+
+        @Override
+        public int compareTo(PriorityTask other) {
+            int cmp = Integer.compare(this.priority, other.priority);
+            return cmp != 0 ? cmp : Long.compare(this.seq, other.seq);
+        }
+    }
+
     private final LruCache<String, Bitmap> memoryCache;
-    private final ExecutorService wallExecutor = Executors.newFixedThreadPool(4);
-    private final ExecutorService executor = Executors.newFixedThreadPool(6);
+    private final LruCache<String, String> sizedUrls = new LruCache<String, String>(512);
+    private final Map<String, InFlightEntry> inFlight = new HashMap<String, InFlightEntry>();
+    private final Object inFlightLock = new Object();
+
+    private final PriorityBlockingQueue<Runnable> workQueue = new PriorityBlockingQueue<Runnable>();
+    private final ThreadPoolExecutor loadExecutor = new ThreadPoolExecutor(
+            WORKER_THREADS, WORKER_THREADS, 0L, TimeUnit.MILLISECONDS, workQueue);
+    private final ExecutorService diskWriter = Executors.newSingleThreadExecutor();
+    private final AtomicInteger pendingDiskWrites = new AtomicInteger(0);
+    private final AtomicLong seqGen = new AtomicLong(0L);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final File diskDir;
 
     private ImageLoader(Context context) {
+        Context appCtx = context.getApplicationContext();
         int maxKb = (int) (Runtime.getRuntime().maxMemory() / 1024L);
-        int cacheKb = Math.max(2048, Math.min(8192, maxKb / 12));
+        int cacheKb = Math.max(8192, Math.min(48 * 1024, maxKb / 5));
         this.memoryCache = new LruCache<String, Bitmap>(cacheKb) {
             @Override
             protected int sizeOf(String key, Bitmap value) {
                 return Math.max(1, (value.getAllocationByteCount() + 1023) / 1024);
             }
         };
-        final File legacy = new File(context.getApplicationContext().getCacheDir(), "mm_img_cache");
-        executor.execute(() -> {
-            File[] files = legacy.listFiles();
-            if (files != null) {
-                for (File file : files) if (file.isFile()) file.delete();
-                legacy.delete();
+
+        this.diskDir = new File(appCtx.getCacheDir(), "mm_posters_v2");
+        if (!diskDir.exists()) {
+            diskDir.mkdirs();
+        }
+        final File legacyDir = new File(appCtx.getCacheDir(), "mm_img_cache");
+        diskWriter.execute(new Runnable() {
+            @Override
+            public void run() {
+                deleteDirRecursive(legacyDir);
+                pruneDiskCache();
             }
         });
     }
@@ -71,147 +140,214 @@ public class ImageLoader {
         return instance;
     }
 
-    // Requests and their subscribers are registered and completed on the UI thread.
-    private final Map<String, List<BitmapCallback>> inFlight = new HashMap<>();
-    private final LruCache<String, String> sizedUrls = new LruCache<>(512);
-
     static int sizeBucket(int width) {
         if (width <= 0) return 0;
         if (width <= 100) return 92;
         if (width <= 200) return 185;
-        if (width <= 360) return 342;
-        if (width <= 540) return 500;
+        if (width <= 440) return 342;
+        if (width <= 600) return 500;
         if (width <= 1000) return 780;
         return 1280;
     }
 
     private String sizedUrl(String url, int width) {
+        if (url == null || url.isEmpty()) return "";
+        String normalized = url.startsWith("http://image.tmdb.org/t/p/")
+                ? "https://" + url.substring(7)
+                : url;
         String prefix = "https://image.tmdb.org/t/p/";
-        if (!url.startsWith(prefix) || width == 0) return url;
-        String key = url + "#" + width;
+        if (!normalized.startsWith(prefix) || width == 0) return normalized;
+        String key = normalized + "#" + width;
         String saved = sizedUrls.get(key);
         if (saved != null) return saved;
-        int slash = url.indexOf('/', prefix.length());
-        if (slash < 0) return url;
-        String result = prefix + "w" + width + url.substring(slash);
+        int slash = normalized.indexOf('/', prefix.length());
+        if (slash < 0) return normalized;
+        String result = prefix + "w" + width + normalized.substring(slash);
         sizedUrls.put(key, result);
         return result;
-    }
-
-    public void load(String url, ImageView target, int maxWidthPx) {
-        if (target == null) return;
-        Object old = target.getTag();
-        if (old instanceof VisibleRequest) ((VisibleRequest) old).cancel();
-        target.setTag(null);
-        if (url == null || url.isEmpty()) {
-            target.setImageDrawable(null);
-            return;
-        }
-        Bitmap cached = getCachedBitmap(url, maxWidthPx);
-        if (cached != null) {
-            target.setImageBitmap(cached);
-            return;
-        }
-        target.setImageDrawable(null);
-        VisibleRequest request = new VisibleRequest(target, url, maxWidthPx);
-        target.setTag(request);
-        request.watch();
-    }
-
-    private final class VisibleRequest implements View.OnAttachStateChangeListener,
-            ViewTreeObserver.OnPreDrawListener {
-        final WeakReference<ImageView> view;
-        final String url;
-        final int width;
-        final Rect visible = new Rect();
-        ViewTreeObserver observer;
-
-        VisibleRequest(ImageView target, String url, int width) {
-            view = new WeakReference<>(target);
-            this.url = url;
-            this.width = width;
-        }
-
-        void watch() {
-            ImageView target = view.get();
-            target.addOnAttachStateChangeListener(this);
-            if (target.isAttachedToWindow()) onViewAttachedToWindow(target);
-        }
-
-        public void onViewAttachedToWindow(View target) {
-            observer = target.getViewTreeObserver();
-            observer.addOnPreDrawListener(this);
-        }
-
-        public void onViewDetachedFromWindow(View target) {
-            if (observer != null && observer.isAlive()) observer.removeOnPreDrawListener(this);
-            observer = null;
-        }
-
-        void cancel() {
-            ImageView target = view.get();
-            if (target != null) target.removeOnAttachStateChangeListener(this);
-            onViewDetachedFromWindow(target);
-        }
-
-        public boolean onPreDraw() {
-            ImageView target = view.get();
-            if (target == null || target.getTag() != this) {
-                cancel();
-            } else if (target.isShown() && target.getGlobalVisibleRect(visible)) {
-                cancel();
-                request(url, width, false, (ignored, bitmap) -> {
-                    ImageView current = view.get();
-                    if (current != null && current.getTag() == this && bitmap != null) {
-                        current.setImageBitmap(bitmap);
-                    }
-                });
-            }
-            return true;
-        }
     }
 
     public Bitmap getCachedBitmap(String url, int width) {
         if (url == null || url.isEmpty()) return null;
         int bucket = sizeBucket(width);
-        return memoryCache.get(sizedUrl(url, bucket) + "#" + bucket);
+        Bitmap bmp = memoryCache.get(sizedUrl(url, bucket) + "#" + bucket);
+        return (bmp != null && !bmp.isRecycled()) ? bmp : null;
     }
 
-    public void loadBitmap(String url, int width, BitmapCallback callback) {
-        if (url != null && !url.isEmpty() && callback != null) request(url, width, true, callback);
-    }
-
-    private void request(String url, int width, boolean wall, BitmapCallback callback) {
-        int bucket = sizeBucket(width);
-        String remote = sizedUrl(url, bucket);
-        String key = remote + "#" + bucket;
-        Bitmap cached = memoryCache.get(key);
+    public void load(String url, ImageView target, int maxWidthPx) {
+        if (target == null) return;
+        if (url == null || url.isEmpty()) {
+            target.setTag(null);
+            target.setImageDrawable(null);
+            return;
+        }
+        Bitmap cached = getCachedBitmap(url, maxWidthPx);
         if (cached != null) {
-            callback.onBitmap(url, cached);
+            target.setTag(null);
+            target.setImageBitmap(cached);
             return;
         }
-        BitmapCallback subscriber = (ignored, bitmap) -> callback.onBitmap(url, bitmap);
-        List<BitmapCallback> waiting = inFlight.get(key);
-        if (waiting != null) {
-            waiting.add(subscriber);
-            return;
-        }
-        List<BitmapCallback> subscribers = new ArrayList<>();
-        subscribers.add(subscriber);
-        inFlight.put(key, subscribers);
-        (wall ? wallExecutor : executor).execute(() -> {
-            Bitmap result = fetchBitmap(remote, bucket, bucket > 0 && bucket <= 342);
-            if (result == null && !remote.equals(url)) result = fetchBitmap(url, bucket, bucket <= 342);
-            final Bitmap bitmap = result;
-            mainHandler.post(() -> {
-                inFlight.remove(key);
-                if (bitmap != null) memoryCache.put(key, bitmap);
-                for (BitmapCallback listener : subscribers) listener.onBitmap(url, bitmap);
-            });
+        target.setImageDrawable(null);
+        final Object reqTag = new Object();
+        target.setTag(reqTag);
+        final WeakReference<ImageView> targetRef = new WeakReference<ImageView>(target);
+        int priority = (maxWidthPx >= 500 || target.isShown())
+                ? PRIORITY_VISIBLE
+                : PRIORITY_PRELOAD;
+        request(url, maxWidthPx, priority, new BitmapCallback() {
+            @Override
+            public void onBitmap(String loadedUrl, Bitmap bitmap) {
+                ImageView current = targetRef.get();
+                if (current != null && current.getTag() == reqTag && bitmap != null && !bitmap.isRecycled()) {
+                    current.setImageBitmap(bitmap);
+                }
+            }
         });
     }
 
-    private Bitmap fetchBitmap(String urlString, int maxWidthPx, boolean thumbnail) {
+    public void loadBitmap(String url, int width, BitmapCallback callback) {
+        loadBitmapPrioritized(url, width, PRIORITY_VISIBLE, callback);
+    }
+
+    public void loadBitmapPrioritized(String url, int width, int priority, BitmapCallback callback) {
+        if (url != null && !url.isEmpty() && callback != null) {
+            request(url, width, priority, callback);
+        }
+    }
+
+    public void preload(List<String> urls, int width, int priority) {
+        if (urls == null || urls.isEmpty()) return;
+        for (int i = 0; i < urls.size(); i++) {
+            String u = urls.get(i);
+            if (u != null && !u.isEmpty()) {
+                request(u, width, priority, null);
+            }
+        }
+    }
+
+    private void request(final String url, int width, int priority, final BitmapCallback callback) {
+        final int bucket = sizeBucket(width);
+        final String remote = sizedUrl(url, bucket);
+        final String key = remote + "#" + bucket;
+
+        Bitmap cached = memoryCache.get(key);
+        if (cached != null && !cached.isRecycled()) {
+            if (callback != null) {
+                dispatchCallback(callback, url, cached);
+            }
+            return;
+        }
+
+        final InFlightEntry entryToRun;
+        final InFlightEntry entryCreated;
+        synchronized (inFlightLock) {
+            Bitmap raceHit = memoryCache.get(key);
+            if (raceHit != null && !raceHit.isRecycled()) {
+                if (callback != null) {
+                    dispatchCallback(callback, url, raceHit);
+                }
+                return;
+            }
+            InFlightEntry existing = inFlight.get(key);
+            if (existing != null) {
+                if (callback != null) {
+                    existing.callbacks.add(new BitmapCallback() {
+                        @Override
+                        public void onBitmap(String ignored, Bitmap bitmap) {
+                            callback.onBitmap(url, bitmap);
+                        }
+                    });
+                }
+                if (priority < existing.priority.get()) {
+                    existing.priority.set(priority);
+                }
+                return;
+            }
+            entryCreated = new InFlightEntry(priority);
+            if (callback != null) {
+                entryCreated.callbacks.add(new BitmapCallback() {
+                    @Override
+                    public void onBitmap(String ignored, Bitmap bitmap) {
+                        callback.onBitmap(url, bitmap);
+                    }
+                });
+            }
+            inFlight.put(key, entryCreated);
+            entryToRun = entryCreated;
+        }
+
+        loadExecutor.execute(new PriorityTask(priority, seqGen.incrementAndGet(), new Runnable() {
+            @Override
+            public void run() {
+                boolean preferRgb565 = bucket > 0 && bucket <= 500;
+                Bitmap result = loadFromDiskOrNetwork(key, remote, url, bucket, preferRgb565);
+
+                final List<BitmapCallback> toNotify;
+                synchronized (inFlightLock) {
+                    if (result != null && !result.isRecycled()) {
+                        memoryCache.put(key, result);
+                    }
+                    inFlight.remove(key);
+                    toNotify = entryToRun.callbacks.isEmpty()
+                            ? null
+                            : new ArrayList<BitmapCallback>(entryToRun.callbacks);
+                }
+
+                if (toNotify != null) {
+                    final Bitmap finalBmp = result;
+                    mainHandler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            for (int i = 0; i < toNotify.size(); i++) {
+                                toNotify.get(i).onBitmap(url, finalBmp);
+                            }
+                        }
+                    });
+                }
+            }
+        }));
+    }
+
+    private void dispatchCallback(final BitmapCallback callback, final String url, final Bitmap bmp) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            callback.onBitmap(url, bmp);
+        } else {
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    callback.onBitmap(url, bmp);
+                }
+            });
+        }
+    }
+
+    private Bitmap loadFromDiskOrNetwork(String key, String remote, String fallbackUrl,
+                                         int maxWidthPx, boolean preferRgb565) {
+        File diskFile = new File(diskDir, hashKey(key));
+        byte[] diskBytes = readDiskBytes(diskFile);
+        if (diskBytes != null) {
+            Bitmap decoded = decodeSampledBytes(diskBytes, maxWidthPx, preferRgb565);
+            if (decoded != null) {
+                return decoded;
+            }
+        }
+
+        byte[] netBytes = fetchBytes(remote);
+        if (netBytes == null && !remote.equals(fallbackUrl)) {
+            netBytes = fetchBytes(fallbackUrl);
+        }
+        if (netBytes == null || netBytes.length == 0) {
+            return null;
+        }
+
+        Bitmap decoded = decodeSampledBytes(netBytes, maxWidthPx, preferRgb565);
+        if (decoded != null) {
+            enqueueDiskWrite(diskFile, netBytes);
+        }
+        return decoded;
+    }
+
+    private byte[] fetchBytes(String urlString) {
         String currentUrl = HttpClient.rewriteKnownOrigin(urlString);
         for (int hop = 0; hop <= 5; hop++) {
             HttpURLConnection conn = null;
@@ -221,10 +357,10 @@ public class ImageLoader {
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setInstanceFollowRedirects(false);
                 conn.setUseCaches(false);
-                conn.setConnectTimeout(7000);
-                conn.setReadTimeout(10000);
+                conn.setConnectTimeout(5000);
+                conn.setReadTimeout(8000);
                 conn.setRequestProperty("User-Agent", HttpClient.USER_AGENT);
-                conn.setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8");
+                conn.setRequestProperty("Accept", "image/webp,image/apng,image/jpeg,image/*,*/*;q=0.8");
                 conn.setRequestProperty("Connection", "keep-alive");
                 if (!origin.isEmpty()) {
                     conn.setRequestProperty("Referer", origin + "/");
@@ -244,20 +380,24 @@ public class ImageLoader {
                 if (code != 200) {
                     return null;
                 }
-                ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
+                int expectedLen = conn.getContentLength();
+                if (expectedLen > 12 * 1024 * 1024) {
+                    return null;
+                }
+                ByteArrayOutputStream baos = new ByteArrayOutputStream(
+                        expectedLen > 0 ? expectedLen : 24576);
+                byte[] buf = new byte[16384];
                 int n;
                 try (InputStream is = conn.getInputStream()) {
                     while ((n = is.read(buf)) != -1) {
-                        if (baos.size() + n > 12 * 1024 * 1024) return null;
+                        if (baos.size() + n > 12 * 1024 * 1024) {
+                            return null;
+                        }
                         baos.write(buf, 0, n);
                     }
                 }
                 byte[] raw = baos.toByteArray();
-                if (raw.length == 0) {
-                    return null;
-                }
-                return decodeSampledBytes(raw, maxWidthPx, thumbnail);
+                return raw.length == 0 ? null : raw;
             } catch (Exception ignored) {
                 return null;
             } finally {
@@ -269,14 +409,19 @@ public class ImageLoader {
         return null;
     }
 
-    private static Bitmap decodeSampledBytes(byte[] data, int maxWidthPx, boolean thumbnail) {
+    private static Bitmap decodeSampledBytes(byte[] data, int maxWidthPx, boolean preferRgb565) {
         try {
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) {
+                return null;
+            }
             opts.inSampleSize = computeSampleSize(opts.outWidth, maxWidthPx);
             opts.inJustDecodeBounds = false;
-            if (thumbnail) opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            if (preferRgb565) {
+                opts.inPreferredConfig = Bitmap.Config.RGB_565;
+            }
             return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
         } catch (Throwable t) {
             return null;
@@ -293,4 +438,125 @@ public class ImageLoader {
         return Math.max(1, sample);
     }
 
+    private static byte[] readDiskBytes(File file) {
+        if (file == null || !file.exists()) return null;
+        long len = file.length();
+        if (len <= 0 || len > 12 * 1024 * 1024) return null;
+        try (FileInputStream fis = new FileInputStream(file)) {
+            int size = (int) len;
+            byte[] buf = new byte[size];
+            int off = 0;
+            while (off < size) {
+                int r = fis.read(buf, off, size - off);
+                if (r < 0) break;
+                off += r;
+            }
+            if (off != size) return null;
+            long now = System.currentTimeMillis();
+            if (now - file.lastModified() > 3600_000L) {
+                file.setLastModified(now);
+            }
+            return buf;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private void enqueueDiskWrite(final File target, final byte[] bytes) {
+        if (pendingDiskWrites.get() >= MAX_PENDING_DISK_WRITES) {
+            return;
+        }
+        pendingDiskWrites.incrementAndGet();
+        diskWriter.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (!diskDir.exists()) {
+                        diskDir.mkdirs();
+                    }
+                    if (target.exists() && target.length() == bytes.length) {
+                        return;
+                    }
+                    File tmp = new File(diskDir, target.getName() + ".tmp");
+                    try (FileOutputStream fos = new FileOutputStream(tmp)) {
+                        fos.write(bytes);
+                    }
+                    if (!tmp.renameTo(target)) {
+                        tmp.delete();
+                    }
+                } catch (Exception ignored) {
+                } finally {
+                    pendingDiskWrites.decrementAndGet();
+                }
+            }
+        });
+    }
+
+    private void pruneDiskCache() {
+        try {
+            File[] files = diskDir.listFiles();
+            if (files == null || files.length == 0) return;
+            List<File> valid = new ArrayList<File>(files.length);
+            long totalBytes = 0L;
+            for (File f : files) {
+                if (!f.isFile()) continue;
+                if (f.getName().endsWith(".tmp")) {
+                    f.delete();
+                    continue;
+                }
+                valid.add(f);
+                totalBytes += f.length();
+            }
+            if (valid.size() <= DISK_MAX_FILES && totalBytes <= DISK_MAX_BYTES) {
+                return;
+            }
+            File[] sorted = valid.toArray(new File[0]);
+            Arrays.sort(sorted, new Comparator<File>() {
+                @Override
+                public int compare(File a, File b) {
+                    return Long.compare(a.lastModified(), b.lastModified());
+                }
+            });
+            int remaining = sorted.length;
+            int targetCount = (int) (DISK_MAX_FILES * 0.78f);
+            long targetBytes = (long) (DISK_MAX_BYTES * 0.78f);
+            for (File f : sorted) {
+                if (remaining <= targetCount && totalBytes <= targetBytes) break;
+                long len = f.length();
+                if (f.delete()) {
+                    remaining--;
+                    totalBytes -= len;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static void deleteDirRecursive(File dir) {
+        if (dir == null || !dir.exists()) return;
+        File[] files = dir.listFiles();
+        if (files != null) {
+            for (File f : files) {
+                if (f.isDirectory()) deleteDirRecursive(f);
+                else f.delete();
+            }
+        }
+        dir.delete();
+    }
+
+    private static String hashKey(String input) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-1");
+            byte[] digest = md.digest(input.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                int v = b & 0xff;
+                if (v < 16) hex.append('0');
+                hex.append(Integer.toHexString(v));
+            }
+            return hex.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(input.hashCode());
+        }
+    }
 }

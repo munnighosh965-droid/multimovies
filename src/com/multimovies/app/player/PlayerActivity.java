@@ -414,7 +414,7 @@ public class PlayerActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 loadingSpinner.setVisibility(View.GONE);
                 view.evaluateJavascript(AdBlocker.EMBED_CLEAN_JS, null);
-                if (hdPlay && serverHost.equalsIgnoreCase(Uri.parse(url).getHost())) {
+                if (hdPlay && url != null && serverHost.equalsIgnoreCase(Uri.parse(url).getHost())) {
                     view.evaluateJavascript(HDPLAY_PLAY_FALLBACK, null);
                 }
             }
