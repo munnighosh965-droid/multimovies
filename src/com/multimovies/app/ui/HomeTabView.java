@@ -49,6 +49,7 @@ public class HomeTabView extends FrameLayout
     private LinearLayout continueRail;
 
     private HomeFeed feed;
+    private List<TitleItem> heroSlides = java.util.Collections.emptyList();
     private int heroIndex = 0;
     private boolean topShowMovies = true;
 
@@ -67,8 +68,8 @@ public class HomeTabView extends FrameLayout
     private final Runnable heroAutoTask = new Runnable() {
         @Override
         public void run() {
-            if (feed != null && feed.heroSlides.size() > 1) {
-                showHeroSlide((heroIndex + 1) % feed.heroSlides.size());
+            if (feed != null && heroSlides.size() > 1) {
+                showHeroSlide((heroIndex + 1) % heroSlides.size());
                 handler.postDelayed(this, 5500L);
             }
         }
@@ -150,18 +151,31 @@ public class HomeTabView extends FrameLayout
             @Override
             public void run() {
                 try {
-                    final HomeFeed loaded;
-                    if (LibraryStore.SOURCE_MOVIENATION.equals(activeSrc)) {
-                        loaded = store.getMovieNationApi().fetchHome();
-                    } else if (LibraryStore.SOURCE_HDPLAY4U.equals(activeSrc)) {
-                        loaded = store.getHdPlay4uApi().fetchHome();
-                    } else {
-                        loaded = store.getApi().fetchHome(history);
+                    HomeFeed primary = null;
+                    try {
+                        primary = store.getHdPlay4uApi().fetchHome();
+                    } catch (Exception unavailable) {
+                        if (LibraryStore.SOURCE_HDPLAY4U.equals(activeSrc)) throw unavailable;
                     }
+                    HomeFeed selected = primary;
+                    try {
+                        if (LibraryStore.SOURCE_MOVIENATION.equals(activeSrc)) {
+                            selected = store.getMovieNationApi().fetchHome();
+                        } else if (LibraryStore.SOURCE_MULTIMOVIES.equals(activeSrc)) {
+                            selected = store.getApi().fetchHome(history);
+                        }
+                    } catch (Exception unavailable) {
+                        if (primary == null) throw unavailable;
+                    }
+                    final HomeFeed loaded = selected;
+                    final List<TitleItem> featured = primary != null && !primary.heroSlides.isEmpty()
+                            ? primary.heroSlides : loaded.heroSlides;
                     handler.post(new Runnable() {
                         @Override
                         public void run() {
                             loadingSpinner.setVisibility(View.GONE);
+                            if (!activeSrc.equals(store.getActiveSource())) return;
+                            heroSlides = featured;
                             feed = loaded;
                             renderFeed();
                         }
@@ -188,10 +202,10 @@ public class HomeTabView extends FrameLayout
             return;
         }
 
-        if (!feed.heroSlides.isEmpty()) {
+        if (!heroSlides.isEmpty()) {
             rootList.addView(buildHeroSection());
             showHeroSlide(0);
-            if (feed.heroSlides.size() > 1) {
+            if (heroSlides.size() > 1) {
                 handler.postDelayed(heroAutoTask, 5500L);
             }
         }
@@ -246,7 +260,7 @@ public class HomeTabView extends FrameLayout
 
         // Text-only brand wordmark floating over hero (no bar/box background)
         TextView brandTitle = new TextView(ctx);
-        brandTitle.setText(store.getActiveSourceLabel());
+        brandTitle.setText(heroSlides.get(0).isHdPlay4u() ? "HDPlay4u" : store.getActiveSourceLabel());
         brandTitle.setTextColor(Color.WHITE);
         brandTitle.setTextSize(25);
         brandTitle.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC));
@@ -352,8 +366,8 @@ public class HomeTabView extends FrameLayout
         watchBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (feed != null && !feed.heroSlides.isEmpty()) {
-                    CardViews.openDetail(ctx, feed.heroSlides.get(heroIndex));
+                if (feed != null && !heroSlides.isEmpty()) {
+                    CardViews.openDetail(ctx, heroSlides.get(heroIndex));
                 }
             }
         });
@@ -370,8 +384,8 @@ public class HomeTabView extends FrameLayout
         heroSaveBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (feed != null && !feed.heroSlides.isEmpty()) {
-                    TitleItem cur = feed.heroSlides.get(heroIndex);
+                if (feed != null && !heroSlides.isEmpty()) {
+                    TitleItem cur = heroSlides.get(heroIndex);
                     store.toggleWatchlist(cur);
                     refreshHeroSaveIcon(cur);
                 }
@@ -391,8 +405,8 @@ public class HomeTabView extends FrameLayout
         prevBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (feed != null && feed.heroSlides.size() > 1) {
-                    showHeroSlide((heroIndex - 1 + feed.heroSlides.size()) % feed.heroSlides.size());
+                if (feed != null && heroSlides.size() > 1) {
+                    showHeroSlide((heroIndex - 1 + heroSlides.size()) % heroSlides.size());
                 }
             }
         });
@@ -409,8 +423,8 @@ public class HomeTabView extends FrameLayout
         nextBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (feed != null && feed.heroSlides.size() > 1) {
-                    showHeroSlide((heroIndex + 1) % feed.heroSlides.size());
+                if (feed != null && heroSlides.size() > 1) {
+                    showHeroSlide((heroIndex + 1) % heroSlides.size());
                 }
             }
         });
@@ -432,8 +446,8 @@ public class HomeTabView extends FrameLayout
         hero.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                if (feed != null && !feed.heroSlides.isEmpty()) {
-                    CardViews.openDetail(ctx, feed.heroSlides.get(heroIndex));
+                if (feed != null && !heroSlides.isEmpty()) {
+                    CardViews.openDetail(ctx, heroSlides.get(heroIndex));
                 }
             }
         });
@@ -441,11 +455,11 @@ public class HomeTabView extends FrameLayout
     }
 
     private void showHeroSlide(int index) {
-        if (feed == null || feed.heroSlides.isEmpty()) {
+        if (feed == null || heroSlides.isEmpty()) {
             return;
         }
         heroIndex = index;
-        TitleItem item = feed.heroSlides.get(index);
+        TitleItem item = heroSlides.get(index);
         ImageLoader.get(getContext()).load(item.backdrop, heroBackdrop, 960);
         heroKicker.setText(item.label.isEmpty() ? "FEATURED" : item.label);
         heroTitle.setText(item.title);
@@ -458,11 +472,11 @@ public class HomeTabView extends FrameLayout
         heroMeta.setText(meta.toString());
 
         heroOverview.setText(item.overview);
-        heroPageBadge.setText((index + 1) + " / " + feed.heroSlides.size());
+        heroPageBadge.setText((index + 1) + " / " + heroSlides.size());
         refreshHeroSaveIcon(item);
 
         heroDotsRow.removeAllViews();
-        for (int i = 0; i < feed.heroSlides.size(); i++) {
+        for (int i = 0; i < heroSlides.size(); i++) {
             View dot = new View(getContext());
             boolean active = i == index;
             GradientDrawable gd = new GradientDrawable();
@@ -826,8 +840,8 @@ public class HomeTabView extends FrameLayout
     @Override
     public void onLibraryChanged() {
         refreshContinueWatching();
-        if (feed != null && !feed.heroSlides.isEmpty()) {
-            refreshHeroSaveIcon(feed.heroSlides.get(heroIndex));
+        if (feed != null && !heroSlides.isEmpty()) {
+            refreshHeroSaveIcon(heroSlides.get(heroIndex));
         }
     }
 
