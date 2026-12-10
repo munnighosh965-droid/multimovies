@@ -459,7 +459,7 @@ public class HomeTabView extends FrameLayout
         }
         heroIndex = index;
         TitleItem item = heroSlides.get(index);
-        ImageLoader.get(getContext()).load(item.backdrop, heroBackdrop, 960);
+        ImageLoader.get(getContext()).load(item.backdrop == null || item.backdrop.isEmpty() ? item.poster : item.backdrop, heroBackdrop, 960);
         heroKicker.setText(item.catalogSourceLabel());
         heroTitle.setText(item.title);
 

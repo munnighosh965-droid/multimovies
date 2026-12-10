@@ -3,6 +3,14 @@ package com.multimovies.app.net;
 import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Rect;
+import android.view.View;
+import android.view.ViewTreeObserver;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
 import android.os.Handler;
 import android.os.Looper;
 import android.util.LruCache;
@@ -63,86 +71,148 @@ public class ImageLoader {
         return instance;
     }
 
-    public void load(final String url, final ImageView target, final int maxWidthPx) {
-        if (target == null) {
-            return;
-        }
-        target.setTag(url);
+    // Requests and their subscribers are registered and completed on the UI thread.
+    private final Map<String, List<BitmapCallback>> inFlight = new HashMap<>();
+    private final LruCache<String, String> sizedUrls = new LruCache<>(512);
+
+    static int sizeBucket(int width) {
+        if (width <= 0) return 0;
+        if (width <= 100) return 92;
+        if (width <= 200) return 185;
+        if (width <= 360) return 342;
+        if (width <= 540) return 500;
+        if (width <= 1000) return 780;
+        return 1280;
+    }
+
+    private String sizedUrl(String url, int width) {
+        String prefix = "https://image.tmdb.org/t/p/";
+        if (!url.startsWith(prefix) || width == 0) return url;
+        String key = url + "#" + width;
+        String saved = sizedUrls.get(key);
+        if (saved != null) return saved;
+        int slash = url.indexOf('/', prefix.length());
+        if (slash < 0) return url;
+        String result = prefix + "w" + width + url.substring(slash);
+        sizedUrls.put(key, result);
+        return result;
+    }
+
+    public void load(String url, ImageView target, int maxWidthPx) {
+        if (target == null) return;
+        Object old = target.getTag();
+        if (old instanceof VisibleRequest) ((VisibleRequest) old).cancel();
+        target.setTag(null);
         if (url == null || url.isEmpty()) {
             target.setImageDrawable(null);
             return;
         }
-        final String key = url + "#" + maxWidthPx;
-        Bitmap mem = memoryCache.get(key);
-        if (mem != null && !mem.isRecycled()) {
-            target.setAlpha(1f);
-            target.setImageBitmap(mem);
+        Bitmap cached = getCachedBitmap(url, maxWidthPx);
+        if (cached != null) {
+            target.setImageBitmap(cached);
             return;
         }
         target.setImageDrawable(null);
-        executor.execute(new Runnable() {
-            @Override
-            public void run() {
-                final Bitmap bmp = fetchBitmap(url, maxWidthPx, false);
-                if (bmp != null) {
-                    memoryCache.put(key, bmp);
-                }
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        Object currentTag = target.getTag();
-                        if (url.equals(currentTag) && bmp != null && !bmp.isRecycled()) {
-                            target.setAlpha(0f);
-                            target.setImageBitmap(bmp);
-                            target.animate().alpha(1f).setDuration(150).start();
-                        }
+        VisibleRequest request = new VisibleRequest(target, url, maxWidthPx);
+        target.setTag(request);
+        request.watch();
+    }
+
+    private final class VisibleRequest implements View.OnAttachStateChangeListener,
+            ViewTreeObserver.OnPreDrawListener {
+        final WeakReference<ImageView> view;
+        final String url;
+        final int width;
+        final Rect visible = new Rect();
+        ViewTreeObserver observer;
+
+        VisibleRequest(ImageView target, String url, int width) {
+            view = new WeakReference<>(target);
+            this.url = url;
+            this.width = width;
+        }
+
+        void watch() {
+            ImageView target = view.get();
+            target.addOnAttachStateChangeListener(this);
+            if (target.isAttachedToWindow()) onViewAttachedToWindow(target);
+        }
+
+        public void onViewAttachedToWindow(View target) {
+            observer = target.getViewTreeObserver();
+            observer.addOnPreDrawListener(this);
+        }
+
+        public void onViewDetachedFromWindow(View target) {
+            if (observer != null && observer.isAlive()) observer.removeOnPreDrawListener(this);
+            observer = null;
+        }
+
+        void cancel() {
+            ImageView target = view.get();
+            if (target != null) target.removeOnAttachStateChangeListener(this);
+            onViewDetachedFromWindow(target);
+        }
+
+        public boolean onPreDraw() {
+            ImageView target = view.get();
+            if (target == null || target.getTag() != this) {
+                cancel();
+            } else if (target.isShown() && target.getGlobalVisibleRect(visible)) {
+                cancel();
+                request(url, width, false, (ignored, bitmap) -> {
+                    ImageView current = view.get();
+                    if (current != null && current.getTag() == this && bitmap != null) {
+                        current.setImageBitmap(bitmap);
                     }
                 });
             }
-        });
+            return true;
+        }
     }
 
-    public Bitmap getCachedBitmap(String url, int maxWidthPx) {
-        if (url == null || url.isEmpty()) {
-            return null;
-        }
-        Bitmap mem = memoryCache.get(url + "#" + maxWidthPx);
-        return (mem != null && !mem.isRecycled()) ? mem : null;
+    public Bitmap getCachedBitmap(String url, int width) {
+        if (url == null || url.isEmpty()) return null;
+        int bucket = sizeBucket(width);
+        return memoryCache.get(sizedUrl(url, bucket) + "#" + bucket);
     }
 
-    public void loadBitmap(final String url, final int maxWidthPx, final BitmapCallback callback) {
-        if (url == null || url.isEmpty() || callback == null) {
+    public void loadBitmap(String url, int width, BitmapCallback callback) {
+        if (url != null && !url.isEmpty() && callback != null) request(url, width, true, callback);
+    }
+
+    private void request(String url, int width, boolean wall, BitmapCallback callback) {
+        int bucket = sizeBucket(width);
+        String remote = sizedUrl(url, bucket);
+        String key = remote + "#" + bucket;
+        Bitmap cached = memoryCache.get(key);
+        if (cached != null) {
+            callback.onBitmap(url, cached);
             return;
         }
-        final String key = url + "#" + maxWidthPx;
-        Bitmap mem = memoryCache.get(key);
-        if (mem != null && !mem.isRecycled()) {
-            callback.onBitmap(url, mem);
+        BitmapCallback subscriber = (ignored, bitmap) -> callback.onBitmap(url, bitmap);
+        List<BitmapCallback> waiting = inFlight.get(key);
+        if (waiting != null) {
+            waiting.add(subscriber);
             return;
         }
-        wallExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                final Bitmap bmp = fetchBitmap(url, maxWidthPx, true);
-                if (bmp != null) {
-                    memoryCache.put(key, bmp);
-                }
-                mainHandler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        callback.onBitmap(url, bmp);
-                    }
-                });
-            }
+        List<BitmapCallback> subscribers = new ArrayList<>();
+        subscribers.add(subscriber);
+        inFlight.put(key, subscribers);
+        (wall ? wallExecutor : executor).execute(() -> {
+            Bitmap result = fetchBitmap(remote, bucket, bucket > 0 && bucket <= 342);
+            if (result == null && !remote.equals(url)) result = fetchBitmap(url, bucket, bucket <= 342);
+            final Bitmap bitmap = result;
+            mainHandler.post(() -> {
+                inFlight.remove(key);
+                if (bitmap != null) memoryCache.put(key, bitmap);
+                for (BitmapCallback listener : subscribers) listener.onBitmap(url, bitmap);
+            });
         });
     }
 
     private Bitmap fetchBitmap(String urlString, int maxWidthPx, boolean thumbnail) {
         String currentUrl = HttpClient.rewriteKnownOrigin(urlString);
-        if (thumbnail && currentUrl.startsWith("https://image.tmdb.org/t/p/")) {
-            String size = maxWidthPx <= 185 ? "w185" : "w342";
-            currentUrl = currentUrl.replaceFirst("/t/p/(original|w[0-9]+)/", "/t/p/" + size + "/");
-        }
         for (int hop = 0; hop <= 5; hop++) {
             HttpURLConnection conn = null;
             try {
