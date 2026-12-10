@@ -69,6 +69,10 @@ public class PlayerActivity extends Activity {
     public static final String EXTRA_EPISODES = "episodes";
     public static final String EXTRA_EPISODE_INDEX = "episode_index";
 
+    public static final String EXTRA_SOURCE_OPTIONS = "source_options";
+    private ArrayList<TitleItem> sourceOptions;
+    private TextView sourceButton;
+    private int playbackRequest;
     private TitleItem item;
     private ArrayList<ServerSource> servers = new ArrayList<ServerSource>();
     private ArrayList<EpisodeItem> episodes = new ArrayList<EpisodeItem>();
@@ -128,6 +132,11 @@ public class PlayerActivity extends Activity {
             return;
         }
 
+        sourceOptions = (ArrayList<TitleItem>) i.getSerializableExtra(EXTRA_SOURCE_OPTIONS);
+        if (sourceOptions == null || sourceOptions.isEmpty()) {
+            sourceOptions = new ArrayList<>();
+            sourceOptions.add(item);
+        }
         buildUi();
         startCurrentServer();
     }
@@ -225,6 +234,18 @@ public class PlayerActivity extends Activity {
                 showServerPicker();
             }
         });
+        sourceButton = new TextView(this);
+        sourceButton.setTextColor(Color.WHITE);
+        sourceButton.setTextSize(12);
+        sourceButton.setTypeface(Typeface.DEFAULT_BOLD);
+        sourceButton.setPadding(serverButton.getPaddingLeft(), serverButton.getPaddingTop(),
+                serverButton.getPaddingRight(), serverButton.getPaddingBottom());
+        sourceButton.setBackground(GlassStyle.glassPanel(this, 14, 0x26FFFFFF, 0x44FFFFFF));
+        sourceButton.setOnClickListener(v -> showSourcePicker());
+        topBar.addView(sourceButton, new LinearLayout.LayoutParams(srvLp));
+        serverButton.setSingleLine();
+        serverButton.setEllipsize(TextUtils.TruncateAt.END);
+        serverButton.setMaxWidth(GlassStyle.dp(this, 124));
         topBar.addView(serverButton, srvLp);
 
         FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
@@ -249,6 +270,8 @@ public class PlayerActivity extends Activity {
     }
 
     private void refreshHeaderLabels() {
+        sourceButton.setText(item.sourceName() + " ▾");
+        sourceButton.setContentDescription("Select source, currently " + item.sourceName());
         StringBuilder sb = new StringBuilder(item.title != null ? item.title : "Playing");
         if (item.isSeries() && item.season > 0 && item.episode > 0) {
             sb.append(" · S").append(item.season).append(" E").append(item.episode);
@@ -457,6 +480,83 @@ public class PlayerActivity extends Activity {
         return parts[parts.length - 2] + "." + parts[parts.length - 1];
     }
 
+    private void showSourcePicker() {
+        String[] names = new String[sourceOptions.size()];
+        int selected = -1;
+        for (int i = 0; i < names.length; i++) {
+            TitleItem option = sourceOptions.get(i);
+            names[i] = option.sourceName() + (option.quality.isEmpty() ? "" : " · " + option.quality);
+            if (option.source.equals(item.source)) selected = i;
+        }
+        new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Playback source")
+                .setSingleChoiceItems(names, selected, (dialog, which) -> {
+                    dialog.dismiss();
+                    TitleItem option = sourceOptions.get(which);
+                    if (!option.source.equals(item.source)) switchSource(option);
+
+                }).show();
+    }
+
+    private TitleDetail resolve(TitleItem option, String url, int season) throws Exception {
+        if (option.isMovieNation()) return store.getMovieNationApi().fetchDetail(url);
+        if (option.isHdPlay4u()) return store.getHdPlay4uApi().fetchDetail(url, season);
+        return store.getApi().fetchDetail(url, season);
+    }
+
+    private void switchSource(TitleItem option) {
+        final int request = ++playbackRequest;
+        final int season = item.season;
+        final int episode = item.episode;
+        Toast.makeText(this, "Loading " + option.sourceName(), Toast.LENGTH_SHORT).show();
+        bgExecutor.execute(() -> {
+            try {
+                TitleDetail detail = resolve(option, option.url, season);
+                ArrayList<ServerSource> streams = new ArrayList<>(detail.servers);
+                int match = -1;
+                if (episode > 0 && season > 0) {
+                    for (int i = 0; i < detail.episodes.size(); i++) {
+                        EpisodeItem ep = detail.episodes.get(i);
+                        if (ep.season != season || ep.episode != episode) continue;
+                        match = i;
+                        if (!ep.episodeServers.isEmpty()) streams = new ArrayList<>(ep.episodeServers);
+                        else if (streams.isEmpty() || detail.currentSeason != season || detail.currentEpisode != episode)
+                            streams = new ArrayList<>(resolve(option, ep.url, season).servers);
+                        break;
+                    }
+                    if (match < 0) throw new IllegalStateException();
+                }
+                if (streams.isEmpty() || detail.item == null) throw new IllegalStateException();
+                final int index = match;
+                final ArrayList<ServerSource> available = streams;
+                handler.post(() -> {
+                    if (request != playbackRequest || isDestroyed()) return;
+                    item = detail.item;
+                    item.source = option.source;
+                    episodes = new ArrayList<>(detail.episodes);
+                    currentEpisodeIndex = index;
+                    if (index >= 0) {
+                        EpisodeItem ep = episodes.get(index);
+                        item.season = ep.season;
+                        item.episode = ep.episode;
+                        item.episodeTitle = ep.name;
+                        item.url = ep.url;
+                    }
+                    servers = available;
+                    currentServerIndex = Math.max(0, servers.indexOf(store.pickPreferredServer(servers)));
+                    refreshHeaderLabels();
+                    startCurrentServer();
+                });
+            } catch (Exception unavailable) {
+                handler.post(() -> {
+                    if (request == playbackRequest && !isDestroyed())
+                        Toast.makeText(this, option.sourceName() + " is unavailable for this title or episode",
+                                Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
     private void showServerPicker() {
         if (servers.isEmpty()) {
             return;
@@ -473,6 +573,7 @@ public class PlayerActivity extends Activity {
                     public void onClick(DialogInterface dialog, int which) {
                         dialog.dismiss();
                         if (which != currentServerIndex) {
+                            playbackRequest++;
                             currentServerIndex = which;
                             startCurrentServer();
                         }
@@ -489,6 +590,7 @@ public class PlayerActivity extends Activity {
         if (nextIdx < 0 || nextIdx >= episodes.size()) {
             return;
         }
+        final int request = ++playbackRequest;
         final EpisodeItem ep = episodes.get(nextIdx);
         currentEpisodeIndex = nextIdx;
         item.season = ep.season;
@@ -525,6 +627,7 @@ public class PlayerActivity extends Activity {
                     handler.post(new Runnable() {
                         @Override
                         public void run() {
+                            if (request != playbackRequest || isDestroyed()) return;
                             if (detail != null && !detail.servers.isEmpty()) {
                                 servers = new ArrayList<ServerSource>(detail.servers);
                                 ServerSource pref = store.pickPreferredServer(servers);
@@ -537,6 +640,7 @@ public class PlayerActivity extends Activity {
                     handler.post(new Runnable() {
                         @Override
                         public void run() {
+                            if (request != playbackRequest || isDestroyed()) return;
                             loadingSpinner.setVisibility(View.GONE);
                             Toast.makeText(PlayerActivity.this,
                                     "Could not load episode servers", Toast.LENGTH_SHORT).show();
@@ -549,9 +653,10 @@ public class PlayerActivity extends Activity {
 
     private void setHudVisible(boolean visible) {
         isHudVisible = visible;
+        if (visible) topBar.bringToFront();
         topBar.setVisibility(visible ? View.VISIBLE : View.GONE);
         handler.removeCallbacks(hideHudTask);
-        if (visible && customView == null) {
+        if (visible) {
             handler.postDelayed(hideHudTask, 2200L);
         }
     }
@@ -588,7 +693,7 @@ public class PlayerActivity extends Activity {
 
     @Override
     public boolean dispatchTouchEvent(MotionEvent ev) {
-        if (customView == null && !isHudVisible) {
+        if (!isHudVisible) {
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     edgeDownY = ev.getY() <= GlassStyle.dp(this, 36) ? ev.getY() : -1f;
@@ -635,6 +740,7 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        playbackRequest++;
         handler.removeCallbacksAndMessages(null);
         tearDownWebView();
         bgExecutor.shutdownNow();

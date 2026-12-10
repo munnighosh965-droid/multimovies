@@ -233,7 +233,14 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
                     choice.setTextColor(Color.WHITE);
                     choice.setPadding(0, GlassStyle.dp(this, 8), 0, GlassStyle.dp(this, 8));
                     if (!option.source.equals(previewItem.source)) {
-                        choice.setOnClickListener(v -> CardViews.openDetail(this, option));
+                        choice.setOnClickListener(v -> {
+                            Intent alternate = new Intent(this, DetailActivity.class);
+                            alternate.putExtra(EXTRA_ITEM, option);
+                            alternate.putExtra(EXTRA_URL, option.url);
+                            alternate.putExtra(EXTRA_SOURCE, option.source);
+                            alternate.putExtra(PlayerActivity.EXTRA_SOURCE_OPTIONS, previewItem.sourceOptions);
+                            startActivity(alternate);
+                        });
                     }
                     body.addView(choice);
                 }
@@ -886,6 +893,17 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         return box;
     }
 
+    private Intent playerIntent() {
+        Intent intent = new Intent(this, PlayerActivity.class);
+        if (getIntent().hasExtra(PlayerActivity.EXTRA_SOURCE_OPTIONS)) {
+            intent.putExtra(PlayerActivity.EXTRA_SOURCE_OPTIONS,
+                    getIntent().getSerializableExtra(PlayerActivity.EXTRA_SOURCE_OPTIONS));
+        } else if (previewItem != null && previewItem.sourceOptions != null) {
+            intent.putExtra(PlayerActivity.EXTRA_SOURCE_OPTIONS, previewItem.sourceOptions);
+        }
+        return intent;
+    }
+
     private void launchEpisode(final int epIdx) {
         if (detail == null || epIdx < 0 || epIdx >= detail.episodes.size()) {
             return;
@@ -901,7 +919,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
             ServerSource pref = store.pickPreferredServer(srvs);
             int srvIdx = Math.max(0, srvs.indexOf(pref));
 
-            Intent intent = new Intent(DetailActivity.this, PlayerActivity.class);
+            Intent intent = playerIntent();
             intent.putExtra(PlayerActivity.EXTRA_ITEM, playItem);
             intent.putExtra(PlayerActivity.EXTRA_SERVERS, srvs);
             intent.putExtra(PlayerActivity.EXTRA_SERVER_INDEX, srvIdx);
@@ -939,7 +957,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
                             ServerSource pref = store.pickPreferredServer(srvs);
                             int srvIdx = Math.max(0, srvs.indexOf(pref));
 
-                            Intent intent = new Intent(DetailActivity.this, PlayerActivity.class);
+                            Intent intent = playerIntent();
                             intent.putExtra(PlayerActivity.EXTRA_ITEM, playItem);
                             intent.putExtra(PlayerActivity.EXTRA_SERVERS, srvs);
                             intent.putExtra(PlayerActivity.EXTRA_SERVER_INDEX, srvIdx);
@@ -987,7 +1005,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
                 detail.item.season = targetEp.season;
                 detail.item.episode = targetEp.episode;
                 detail.item.episodeTitle = targetEp.name;
-                Intent intent = new Intent(this, PlayerActivity.class);
+                Intent intent = playerIntent();
                 intent.putExtra(PlayerActivity.EXTRA_ITEM, detail.item);
                 intent.putExtra(PlayerActivity.EXTRA_SERVERS, new ArrayList<ServerSource>(detail.servers));
                 intent.putExtra(PlayerActivity.EXTRA_SERVER_INDEX, selectedServerIndex);
@@ -1003,7 +1021,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
             toast("No streaming servers available");
             return;
         }
-        Intent intent = new Intent(this, PlayerActivity.class);
+        Intent intent = playerIntent();
         intent.putExtra(PlayerActivity.EXTRA_ITEM, detail.item);
         intent.putExtra(PlayerActivity.EXTRA_SERVERS, new ArrayList<ServerSource>(detail.servers));
         intent.putExtra(PlayerActivity.EXTRA_SERVER_INDEX, selectedServerIndex);
