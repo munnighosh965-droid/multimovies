@@ -49,6 +49,13 @@ public final class CardViews {
     public static LinearLayout createPosterCard(final Context ctx, final TitleItem item,
                                                 int widthPx, int heightPx,
                                                 final LibraryStore store) {
+        return createPosterCard(ctx, item, widthPx, heightPx, store, false);
+    }
+
+    public static LinearLayout createPosterCard(final Context ctx, final TitleItem item,
+                                                int widthPx, int heightPx,
+                                                final LibraryStore store,
+                                                boolean showSourceBadge) {
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
@@ -70,6 +77,25 @@ public final class CardViews {
         fade.setBackground(GlassStyle.cardBottomFade(GlassStyle.dp(ctx, 14)));
         artBox.addView(fade, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, GlassStyle.dp(ctx, 56), Gravity.BOTTOM));
+
+        if (showSourceBadge) {
+            TextView srcBadge = new TextView(ctx);
+            boolean isMn = item.isMovieNation();
+            srcBadge.setText(isMn ? "MovieNation" : "MultiMovies");
+            srcBadge.setTextColor(Color.WHITE);
+            srcBadge.setTextSize(9.5f);
+            srcBadge.setTypeface(Typeface.DEFAULT_BOLD);
+            srcBadge.setPadding(GlassStyle.dp(ctx, 7), GlassStyle.dp(ctx, 3),
+                    GlassStyle.dp(ctx, 7), GlassStyle.dp(ctx, 3));
+            srcBadge.setBackground(GlassStyle.glassPanel(ctx, 9,
+                    isMn ? 0xCC2C1119 : 0xCC0E1C2F,
+                    isMn ? 0x77FB7185 : 0x7738BDF8));
+            FrameLayout.LayoutParams sbLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.START);
+            sbLp.setMargins(GlassStyle.dp(ctx, 7), 0, 0, GlassStyle.dp(ctx, 7));
+            artBox.addView(srcBadge, sbLp);
+        }
 
         if (item.rating != null && !item.rating.isEmpty()) {
             TextView rating = new TextView(ctx);

@@ -26,7 +26,7 @@ public class ImageLoader {
 
     private final LruCache<String, Bitmap> memoryCache;
     private final File diskDir;
-    private final ExecutorService executor = Executors.newFixedThreadPool(4);
+    private final ExecutorService executor = Executors.newFixedThreadPool(6);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private ImageLoader(Context context) {
@@ -95,48 +95,81 @@ public class ImageLoader {
     }
 
     private Bitmap fetchOrReadDisk(String urlString, int maxWidthPx) {
-        File cachedFile = new File(diskDir, hash(urlString));
+        String fetchUrl = HttpClient.rewriteKnownOrigin(urlString);
+        File cachedFile = new File(diskDir, hash(fetchUrl));
         if (cachedFile.exists() && cachedFile.length() > 0) {
             Bitmap fromDisk = decodeSampledFile(cachedFile, maxWidthPx);
             if (fromDisk != null) {
                 return fromDisk;
             }
         }
-        HttpURLConnection conn = null;
-        try {
-            URL url = new URL(urlString);
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setConnectTimeout(9000);
-            conn.setReadTimeout(12000);
-            conn.setRequestProperty("User-Agent", HttpClient.USER_AGENT);
-            conn.setRequestProperty("Referer", HttpClient.BASE_URL + "/");
-            if (conn.getResponseCode() != 200) {
-                return null;
-            }
-            ByteArrayOutputStream baos = new ByteArrayOutputStream();
-            byte[] buf = new byte[8192];
-            int n;
-            try (InputStream is = conn.getInputStream()) {
-                while ((n = is.read(buf)) != -1) {
-                    baos.write(buf, 0, n);
+        if (!fetchUrl.equals(urlString)) {
+            File legacyFile = new File(diskDir, hash(urlString));
+            if (legacyFile.exists() && legacyFile.length() > 0) {
+                Bitmap fromDisk = decodeSampledFile(legacyFile, maxWidthPx);
+                if (fromDisk != null) {
+                    return fromDisk;
                 }
             }
-            byte[] raw = baos.toByteArray();
-            if (raw.length == 0) {
-                return null;
-            }
-            try (FileOutputStream fos = new FileOutputStream(cachedFile)) {
-                fos.write(raw);
+        }
+        String currentUrl = fetchUrl;
+        for (int hop = 0; hop <= 5; hop++) {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(currentUrl);
+                String origin = HttpClient.extractOrigin(currentUrl);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setInstanceFollowRedirects(false);
+                conn.setConnectTimeout(7000);
+                conn.setReadTimeout(10000);
+                conn.setRequestProperty("User-Agent", HttpClient.USER_AGENT);
+                conn.setRequestProperty("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8");
+                conn.setRequestProperty("Connection", "keep-alive");
+                if (!origin.isEmpty()) {
+                    conn.setRequestProperty("Referer", origin + "/");
+                }
+                int code = conn.getResponseCode();
+                if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                    String loc = conn.getHeaderField("Location");
+                    if (loc == null || loc.trim().isEmpty()) {
+                        return null;
+                    }
+                    String nextUrl = new URL(url, loc.trim()).toExternalForm();
+                    HttpClient.recordRedirectOrigin(currentUrl, nextUrl, code);
+                    HttpClient.recordRedirectOrigin(urlString, nextUrl, code);
+                    currentUrl = nextUrl;
+                    continue;
+                }
+                if (code != 200) {
+                    return null;
+                }
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                try (InputStream is = conn.getInputStream()) {
+                    while ((n = is.read(buf)) != -1) {
+                        baos.write(buf, 0, n);
+                    }
+                }
+                byte[] raw = baos.toByteArray();
+                if (raw.length == 0) {
+                    return null;
+                }
+                File writeTarget = new File(diskDir, hash(currentUrl));
+                try (FileOutputStream fos = new FileOutputStream(writeTarget)) {
+                    fos.write(raw);
+                } catch (Exception ignored) {
+                }
+                return decodeSampledBytes(raw, maxWidthPx);
             } catch (Exception ignored) {
-            }
-            return decodeSampledBytes(raw, maxWidthPx);
-        } catch (Exception ignored) {
-            return null;
-        } finally {
-            if (conn != null) {
-                conn.disconnect();
+                return null;
+            } finally {
+                if (conn != null) {
+                    conn.disconnect();
+                }
             }
         }
+        return null;
     }
 
     private static Bitmap decodeSampledFile(File file, int maxWidthPx) {

@@ -878,7 +878,9 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
             @Override
             public void run() {
                 try {
-                    final TitleDetail epDetail = store.getApi().fetchDetail(ep.url, 0);
+                    final TitleDetail epDetail = LibraryStore.SOURCE_MOVIENATION.equals(source)
+                            ? store.getMovieNationApi().fetchDetail(ep.url)
+                            : store.getApi().fetchDetail(ep.url, 0);
                     handler.post(new Runnable() {
                         @Override
                         public void run() {

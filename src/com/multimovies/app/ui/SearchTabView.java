@@ -12,6 +12,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
@@ -26,29 +27,53 @@ import com.multimovies.app.data.LibraryStore;
 import com.multimovies.app.model.TitleItem;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Native Search tab with debounced live search, smart suggestions, and Surprise Me picker. */
+/** Native Search tab querying both MultiMovies & MovieNation in parallel with instant filtering. */
 public class SearchTabView extends FrameLayout
         implements LibraryStore.OnLibraryChangedListener, LibraryStore.OnSourceChangedListener {
 
+    private static final int SCOPE_ALL = 0;
+    private static final int SCOPE_MULTIMOVIES = 1;
+    private static final int SCOPE_MOVIENATION = 2;
+
     private final LibraryStore store;
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor = Executors.newFixedThreadPool(4);
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private EditText searchInput;
     private ImageView clearBtn;
+    private TextView searchGoBtn;
     private TextView sourceToggleBtn;
+    private TextView pillAll;
+    private TextView pillMm;
+    private TextView pillMn;
     private TextView sectionHeading;
     private LinearLayout gridContainer;
     private ProgressBar progressBar;
     private TextView emptyText;
+
     private final List<TitleItem> currentItems = new ArrayList<TitleItem>();
     private String currentEmptyMsg = "";
     private Runnable pendingSearch;
     private int searchToken = 0;
+    private int searchScope = SCOPE_ALL;
+
+    private String activeQuery = "";
+    private List<TitleItem> lastMmResults = new ArrayList<TitleItem>();
+    private List<TitleItem> lastMnResults = new ArrayList<TitleItem>();
+    private boolean mmDone = false;
+    private boolean mnDone = false;
+    private String mmError = null;
+    private String mnError = null;
 
     public SearchTabView(Context context, LibraryStore store) {
         super(context);
@@ -100,12 +125,12 @@ public class SearchTabView extends FrameLayout
         headerRow.addView(sourceToggleBtn);
         outer.addView(headerRow);
 
-        // Glass Search Box
+        // Glass Search Box with explicit Search button
         LinearLayout searchBar = new LinearLayout(ctx);
         searchBar.setOrientation(LinearLayout.HORIZONTAL);
         searchBar.setGravity(Gravity.CENTER_VERTICAL);
         searchBar.setPadding(GlassStyle.dp(ctx, 14), GlassStyle.dp(ctx, 4),
-                GlassStyle.dp(ctx, 10), GlassStyle.dp(ctx, 4));
+                GlassStyle.dp(ctx, 6), GlassStyle.dp(ctx, 4));
         searchBar.setBackground(GlassStyle.glassPanel(ctx, 22, 0xCC121722, 0x40FFFFFF));
 
         ImageView icon = new ImageView(ctx);
@@ -115,7 +140,7 @@ public class SearchTabView extends FrameLayout
                 GlassStyle.dp(ctx, 20), GlassStyle.dp(ctx, 20)));
 
         searchInput = new EditText(ctx);
-        searchInput.setHint("Search movies, series, anime…");
+        searchInput.setHint("Search MultiMovies & MovieNation…");
         searchInput.setHintTextColor(GlassStyle.COLOR_TEXT_MUTED);
         searchInput.setTextColor(Color.WHITE);
         searchInput.setTextSize(14.5f);
@@ -123,7 +148,7 @@ public class SearchTabView extends FrameLayout
         searchInput.setSingleLine(true);
         searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         searchInput.setPadding(GlassStyle.dp(ctx, 10), GlassStyle.dp(ctx, 10),
-                GlassStyle.dp(ctx, 8), GlassStyle.dp(ctx, 10));
+                GlassStyle.dp(ctx, 6), GlassStyle.dp(ctx, 10));
         LinearLayout.LayoutParams inLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         searchBar.addView(searchInput, inLp);
@@ -142,7 +167,48 @@ public class SearchTabView extends FrameLayout
         });
         searchBar.addView(clearBtn, new LinearLayout.LayoutParams(
                 GlassStyle.dp(ctx, 30), GlassStyle.dp(ctx, 30)));
+
+        searchGoBtn = new TextView(ctx);
+        searchGoBtn.setText("Search");
+        searchGoBtn.setTextColor(Color.WHITE);
+        searchGoBtn.setTextSize(12);
+        searchGoBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        searchGoBtn.setPadding(GlassStyle.dp(ctx, 12), GlassStyle.dp(ctx, 7),
+                GlassStyle.dp(ctx, 12), GlassStyle.dp(ctx, 7));
+        searchGoBtn.setBackground(GlassStyle.tintedAccentButton(ctx, 16));
+        searchGoBtn.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                submitExplicitSearch();
+            }
+        });
+        LinearLayout.LayoutParams goLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        goLp.leftMargin = GlassStyle.dp(ctx, 4);
+        searchBar.addView(searchGoBtn, goLp);
         outer.addView(searchBar);
+
+        // Source Scope Filter Pills
+        LinearLayout scopeRow = new LinearLayout(ctx);
+        scopeRow.setOrientation(LinearLayout.HORIZONTAL);
+        scopeRow.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        scLp.topMargin = GlassStyle.dp(ctx, 10);
+
+        pillAll = makeScopePill(ctx, "All Sources", SCOPE_ALL);
+        pillMm = makeScopePill(ctx, "MultiMovies", SCOPE_MULTIMOVIES);
+        pillMn = makeScopePill(ctx, "MovieNation", SCOPE_MOVIENATION);
+
+        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        pLp.rightMargin = GlassStyle.dp(ctx, 8);
+        scopeRow.addView(pillAll, pLp);
+        scopeRow.addView(pillMm, new LinearLayout.LayoutParams(pLp));
+        scopeRow.addView(pillMn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        outer.addView(scopeRow, scLp);
+        refreshScopePills();
 
         // Header + Surprise Me Row
         LinearLayout subRow = new LinearLayout(ctx);
@@ -150,13 +216,13 @@ public class SearchTabView extends FrameLayout
         subRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams srLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        srLp.topMargin = GlassStyle.dp(ctx, 14);
+        srLp.topMargin = GlassStyle.dp(ctx, 12);
         srLp.bottomMargin = GlassStyle.dp(ctx, 10);
 
         sectionHeading = new TextView(ctx);
         sectionHeading.setText("Smart Suggestions");
         sectionHeading.setTextColor(Color.WHITE);
-        sectionHeading.setTextSize(16.5f);
+        sectionHeading.setTextSize(15.5f);
         sectionHeading.setTypeface(Typeface.DEFAULT_BOLD);
         subRow.addView(sectionHeading, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -175,35 +241,47 @@ public class SearchTabView extends FrameLayout
                 surpriseBtn.setEnabled(false);
                 surpriseBtn.setText("Picking…");
                 final List<TitleItem> hist = store.getHistory();
-                final boolean useMovieNation = store.isMovieNationActive();
+                final int scopeSnapshot = searchScope;
                 executor.execute(new Runnable() {
                     @Override
                     public void run() {
+                        TitleItem pick = null;
                         try {
-                            final TitleItem pick = useMovieNation
-                                    ? store.getMovieNationApi().discoverSurprise()
-                                    : store.getApi().discoverSurprise(hist);
-                            handler.post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    surpriseBtn.setEnabled(true);
-                                    surpriseBtn.setText("✦ Surprise Me");
-                                    if (pick != null) {
-                                        CardViews.openDetail(ctx, pick);
-                                    } else {
-                                        Toast.makeText(ctx, "No pick available right now", Toast.LENGTH_SHORT).show();
-                                    }
+                            boolean tryMnFirst = scopeSnapshot == SCOPE_MOVIENATION
+                                    || (scopeSnapshot == SCOPE_ALL
+                                    && (store.isMovieNationActive() || new Random().nextBoolean()));
+                            if (tryMnFirst) {
+                                try {
+                                    pick = store.getMovieNationApi().discoverSurprise();
+                                } catch (Exception ignored) {
                                 }
-                            });
-                        } catch (Exception e) {
-                            handler.post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    surpriseBtn.setEnabled(true);
-                                    surpriseBtn.setText("✦ Surprise Me");
+                                if (pick == null && scopeSnapshot == SCOPE_ALL) {
+                                    pick = store.getApi().discoverSurprise(hist);
                                 }
-                            });
+                            } else {
+                                try {
+                                    pick = store.getApi().discoverSurprise(hist);
+                                } catch (Exception ignored) {
+                                }
+                                if (pick == null && scopeSnapshot == SCOPE_ALL) {
+                                    pick = store.getMovieNationApi().discoverSurprise();
+                                }
+                            }
+                        } catch (Exception ignored) {
                         }
+                        final TitleItem finalPick = pick;
+                        handler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                surpriseBtn.setEnabled(true);
+                                surpriseBtn.setText("✦ Surprise Me");
+                                if (finalPick != null) {
+                                    CardViews.openDetail(ctx, finalPick);
+                                } else {
+                                    Toast.makeText(ctx, "No pick available right now", Toast.LENGTH_SHORT).show();
+                                }
+                            }
+                        });
                     }
                 });
             }
@@ -252,9 +330,11 @@ public class SearchTabView extends FrameLayout
                 clearBtn.setVisibility(q.isEmpty() ? View.GONE : View.VISIBLE);
                 if (pendingSearch != null) {
                     handler.removeCallbacks(pendingSearch);
+                    pendingSearch = null;
                 }
                 if (q.length() < 2) {
                     if (q.isEmpty()) {
+                        activeQuery = "";
                         loadSuggestions();
                     }
                     return;
@@ -262,10 +342,11 @@ public class SearchTabView extends FrameLayout
                 pendingSearch = new Runnable() {
                     @Override
                     public void run() {
+                        pendingSearch = null;
                         runSearch(q);
                     }
                 };
-                handler.postDelayed(pendingSearch, 280L);
+                handler.postDelayed(pendingSearch, 260L);
             }
 
             @Override
@@ -276,13 +357,96 @@ public class SearchTabView extends FrameLayout
         searchInput.setOnEditorActionListener(new TextView.OnEditorActionListener() {
             @Override
             public boolean onEditorAction(TextView v, int actionId, KeyEvent event) {
-                String q = v.getText().toString().trim();
-                if (q.length() >= 2) {
-                    runSearch(q);
+                boolean isImeSubmit = actionId == EditorInfo.IME_ACTION_SEARCH
+                        || actionId == EditorInfo.IME_ACTION_DONE
+                        || actionId == EditorInfo.IME_ACTION_GO
+                        || actionId == EditorInfo.IME_ACTION_SEND;
+                boolean isEnterDown = event != null
+                        && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                        && event.getAction() == KeyEvent.ACTION_DOWN;
+                if (isImeSubmit || isEnterDown) {
+                    submitExplicitSearch();
+                    return true;
                 }
-                return true;
+                return event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER;
             }
         });
+    }
+
+    private TextView makeScopePill(Context ctx, String label, final int scope) {
+        TextView tv = new TextView(ctx);
+        tv.setText(label);
+        tv.setTextColor(Color.WHITE);
+        tv.setTextSize(12);
+        tv.setTypeface(Typeface.DEFAULT_BOLD);
+        tv.setPadding(GlassStyle.dp(ctx, 13), GlassStyle.dp(ctx, 6),
+                GlassStyle.dp(ctx, 13), GlassStyle.dp(ctx, 6));
+        tv.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (searchScope == scope) {
+                    return;
+                }
+                searchScope = scope;
+                refreshScopePills();
+                String q = searchInput != null ? searchInput.getText().toString().trim() : "";
+                if (!q.isEmpty()) {
+                    if (q.equals(activeQuery)) {
+                        boolean needMissing = (scope == SCOPE_MULTIMOVIES && !mmDone)
+                                || (scope == SCOPE_MOVIENATION && !mnDone)
+                                || (scope == SCOPE_ALL && (!mmDone || !mnDone));
+                        if (!needMissing) {
+                            renderActiveSearchState();
+                            return;
+                        }
+                    }
+                    runSearch(q);
+                } else {
+                    loadSuggestions();
+                }
+            }
+        });
+        return tv;
+    }
+
+    private void refreshScopePills() {
+        Context ctx = getContext();
+        applyPillStyle(ctx, pillAll, searchScope == SCOPE_ALL);
+        applyPillStyle(ctx, pillMm, searchScope == SCOPE_MULTIMOVIES);
+        applyPillStyle(ctx, pillMn, searchScope == SCOPE_MOVIENATION);
+    }
+
+    private static void applyPillStyle(Context ctx, TextView tv, boolean active) {
+        if (tv == null) {
+            return;
+        }
+        tv.setBackground(active
+                ? GlassStyle.tintedAccentButton(ctx, 15)
+                : GlassStyle.glassPanel(ctx, 15, 0x22FFFFFF, 0x33FFFFFF));
+        tv.setTextColor(active ? Color.WHITE : GlassStyle.COLOR_TEXT_SECONDARY);
+    }
+
+    private void submitExplicitSearch() {
+        if (pendingSearch != null) {
+            handler.removeCallbacks(pendingSearch);
+            pendingSearch = null;
+        }
+        hideKeyboard();
+        String q = searchInput != null ? searchInput.getText().toString().trim() : "";
+        if (q.isEmpty()) {
+            loadSuggestions();
+        } else {
+            runSearch(q);
+        }
+    }
+
+    private void hideKeyboard() {
+        if (searchInput != null) {
+            InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                imm.hideSoftInputFromWindow(searchInput.getWindowToken(), 0);
+            }
+        }
     }
 
     public void focusSearch() {
@@ -293,81 +457,341 @@ public class SearchTabView extends FrameLayout
 
     private void loadSuggestions() {
         final int token = ++searchToken;
+        final int scopeSnapshot = searchScope;
         sectionHeading.setText("Smart Suggestions");
         emptyText.setVisibility(View.GONE);
         progressBar.setVisibility(View.VISIBLE);
         final List<TitleItem> hist = store.getHistory();
-        final boolean useMovieNation = store.isMovieNationActive();
+
+        if (scopeSnapshot != SCOPE_ALL) {
+            final boolean useMn = scopeSnapshot == SCOPE_MOVIENATION;
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        final List<TitleItem> items = useMn
+                                ? store.getMovieNationApi().fetchRecentSuggestions()
+                                : store.getApi().discoverSuggestions(hist);
+                        handler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (token != searchToken) {
+                                    return;
+                                }
+                                progressBar.setVisibility(View.GONE);
+                                renderGrid(items, "Start typing to search movies and series.", false);
+                            }
+                        });
+                    } catch (Exception e) {
+                        handler.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (token == searchToken) {
+                                    progressBar.setVisibility(View.GONE);
+                                    renderGrid(new ArrayList<TitleItem>(),
+                                            "Start typing to search MultiMovies & MovieNation.", false);
+                                }
+                            }
+                        });
+                    }
+                }
+            });
+            return;
+        }
+
+        // Load both sources in parallel and stream into Suggestions immediately.
+        final ArrayList<List<TitleItem>> holders = new ArrayList<List<TitleItem>>(2);
+        holders.add(null);
+        holders.add(null);
+        final boolean[] done = new boolean[]{false, false};
+
         executor.execute(new Runnable() {
             @Override
             public void run() {
+                List<TitleItem> list = null;
                 try {
-                    final List<TitleItem> items = useMovieNation
-                            ? store.getMovieNationApi().fetchRecentSuggestions()
-                            : store.getApi().discoverSuggestions(hist);
-                    handler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (token != searchToken) {
-                                return;
-                            }
-                            progressBar.setVisibility(View.GONE);
-                            renderGrid(items, "Start typing to search movies and series.");
-                        }
-                    });
-                } catch (Exception e) {
-                    handler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (token == searchToken) {
-                                progressBar.setVisibility(View.GONE);
-                            }
-                        }
-                    });
+                    list = store.getApi().discoverSuggestions(hist);
+                } catch (Exception ignored) {
                 }
+                final List<TitleItem> finalList = list;
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (token != searchToken) {
+                            return;
+                        }
+                        done[0] = true;
+                        holders.set(0, finalList);
+                        renderMergedSuggestions(holders.get(0), holders.get(1), done[0] && done[1]);
+                    }
+                });
             }
         });
+
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                List<TitleItem> list = null;
+                try {
+                    list = store.getMovieNationApi().fetchRecentSuggestions();
+                } catch (Exception ignored) {
+                }
+                final List<TitleItem> finalList = list;
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (token != searchToken) {
+                            return;
+                        }
+                        done[1] = true;
+                        holders.set(1, finalList);
+                        renderMergedSuggestions(holders.get(0), holders.get(1), done[0] && done[1]);
+                    }
+                });
+            }
+        });
+    }
+
+    private void renderMergedSuggestions(List<TitleItem> mm, List<TitleItem> mn, boolean allFinished) {
+        List<TitleItem> combined = interleaveLists(mm, mn, 30);
+        if (!combined.isEmpty() || allFinished) {
+            progressBar.setVisibility(View.GONE);
+            renderGrid(combined, "Start typing to search MultiMovies & MovieNation.", true);
+        }
     }
 
     private void runSearch(final String query) {
+        final String cleanQuery = query != null ? query.trim() : "";
+        if (cleanQuery.isEmpty()) {
+            loadSuggestions();
+            return;
+        }
         final int token = ++searchToken;
-        sectionHeading.setText("Results for \"" + query + "\"");
+        activeQuery = cleanQuery;
+        lastMmResults = new ArrayList<TitleItem>();
+        lastMnResults = new ArrayList<TitleItem>();
+        mmDone = searchScope == SCOPE_MOVIENATION;
+        mnDone = searchScope == SCOPE_MULTIMOVIES;
+        mmError = null;
+        mnError = null;
+
         emptyText.setVisibility(View.GONE);
-        progressBar.setVisibility(View.VISIBLE);
-        final boolean useMovieNation = store.isMovieNationActive();
-        executor.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    final List<TitleItem> items = useMovieNation
-                            ? store.getMovieNationApi().search(query)
-                            : store.getApi().search(query);
+
+        // Provide instant optimistic matches from cached MovieNation home/catalog while live search runs.
+        List<TitleItem> cachedMn = (searchScope != SCOPE_MULTIMOVIES)
+                ? store.getMovieNationApi().searchCachedCatalog(cleanQuery)
+                : new ArrayList<TitleItem>();
+        if (!cachedMn.isEmpty()) {
+            lastMnResults = cachedMn;
+            sectionHeading.setText("Searching \"" + cleanQuery + "\"…");
+            progressBar.setVisibility(View.GONE);
+            renderGrid(rankItems(cleanQuery, cachedMn), "", searchScope == SCOPE_ALL);
+        } else {
+            sectionHeading.setText("Searching \"" + cleanQuery + "\"…");
+            progressBar.setVisibility(View.VISIBLE);
+        }
+
+        if (searchScope != SCOPE_MOVIENATION) {
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    List<TitleItem> res = null;
+                    String err = null;
+                    try {
+                        res = store.getApi().search(cleanQuery);
+                    } catch (Exception e) {
+                        err = e.getMessage() != null ? e.getMessage() : "Error";
+                    }
+                    final List<TitleItem> finalRes = res;
+                    final String finalErr = err;
                     handler.post(new Runnable() {
                         @Override
                         public void run() {
                             if (token != searchToken) {
                                 return;
                             }
-                            progressBar.setVisibility(View.GONE);
-                            renderGrid(items, "No titles matched \"" + query + "\".");
-                        }
-                    });
-                } catch (Exception e) {
-                    handler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (token == searchToken) {
-                                progressBar.setVisibility(View.GONE);
-                                renderGrid(new ArrayList<TitleItem>(), "Search failed. Check your connection.");
-                            }
+                            mmDone = true;
+                            mmError = finalErr;
+                            lastMmResults = finalRes != null ? finalRes : new ArrayList<TitleItem>();
+                            renderActiveSearchState();
                         }
                     });
                 }
-            }
-        });
+            });
+        }
+
+        if (searchScope != SCOPE_MULTIMOVIES) {
+            executor.execute(new Runnable() {
+                @Override
+                public void run() {
+                    List<TitleItem> res = null;
+                    String err = null;
+                    try {
+                        res = store.getMovieNationApi().search(cleanQuery);
+                    } catch (Exception e) {
+                        err = e.getMessage() != null ? e.getMessage() : "Error";
+                    }
+                    final List<TitleItem> finalRes = res;
+                    final String finalErr = err;
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (token != searchToken) {
+                                return;
+                            }
+                            mnDone = true;
+                            mnError = finalErr;
+                            if (finalRes != null) {
+                                lastMnResults = finalRes;
+                            }
+                            renderActiveSearchState();
+                        }
+                    });
+                }
+            });
+        }
     }
 
-    private void renderGrid(List<TitleItem> items, String emptyMsg) {
+    private void renderActiveSearchState() {
+        List<TitleItem> display;
+        boolean showBadges;
+        if (searchScope == SCOPE_MULTIMOVIES) {
+            display = rankItems(activeQuery, lastMmResults);
+            showBadges = false;
+        } else if (searchScope == SCOPE_MOVIENATION) {
+            display = rankItems(activeQuery, lastMnResults);
+            showBadges = false;
+        } else {
+            display = mergeAndRankBoth(activeQuery, lastMmResults, lastMnResults);
+            showBadges = true;
+        }
+
+        boolean finished = mmDone && mnDone;
+        if (!finished) {
+            if (!display.isEmpty()) {
+                progressBar.setVisibility(View.GONE);
+            }
+            String waiting = !mmDone ? "MultiMovies" : "MovieNation";
+            sectionHeading.setText("Results for \"" + activeQuery + "\" · updating " + waiting + "…");
+            renderGrid(display, "", showBadges);
+            return;
+        }
+
+        progressBar.setVisibility(View.GONE);
+
+        boolean relevantErr = (searchScope == SCOPE_MULTIMOVIES && mmError != null)
+                || (searchScope == SCOPE_MOVIENATION && mnError != null)
+                || (searchScope == SCOPE_ALL && mmError != null && mnError != null);
+
+        if (display.isEmpty()) {
+            sectionHeading.setText("Results for \"" + activeQuery + "\"");
+            String msg = relevantErr
+                    ? "Search failed. Check your connection."
+                    : "No titles matched \"" + activeQuery + "\".";
+            renderGrid(display, msg, showBadges);
+            return;
+        }
+
+        if (searchScope == SCOPE_ALL) {
+            StringBuilder sb = new StringBuilder();
+            sb.append(display.size()).append(" results (MM ").append(lastMmResults.size())
+                    .append(" · MN ").append(lastMnResults.size()).append(")");
+            if (mnError != null) {
+                sb.append(" · MN offline");
+            } else if (mmError != null) {
+                sb.append(" · MM offline");
+            }
+            sectionHeading.setText(sb.toString());
+        } else {
+            sectionHeading.setText("Results for \"" + activeQuery + "\" (" + display.size() + ")");
+        }
+        renderGrid(display, "No titles matched \"" + activeQuery + "\".", showBadges);
+    }
+
+    private static List<TitleItem> interleaveLists(List<TitleItem> a, List<TitleItem> b, int cap) {
+        List<TitleItem> out = new ArrayList<TitleItem>();
+        int maxA = a != null ? a.size() : 0;
+        int maxB = b != null ? b.size() : 0;
+        int ia = 0;
+        int ib = 0;
+        while (out.size() < cap && (ia < maxA || ib < maxB)) {
+            if (ia < maxA) {
+                out.add(a.get(ia++));
+            }
+            if (out.size() < cap && ib < maxB) {
+                out.add(b.get(ib++));
+            }
+        }
+        return out;
+    }
+
+    private static List<TitleItem> rankItems(final String query, List<TitleItem> src) {
+        if (src == null || src.isEmpty()) {
+            return new ArrayList<TitleItem>();
+        }
+        final String lq = query.toLowerCase(Locale.US).trim();
+        final String[] tokens = lq.split("\\s+");
+        List<TitleItem> copy = new ArrayList<TitleItem>(src);
+        final Map<TitleItem, Integer> idxMap = new LinkedHashMap<TitleItem, Integer>();
+        for (int i = 0; i < copy.size(); i++) {
+            idxMap.put(copy.get(i), i);
+        }
+        Collections.sort(copy, new Comparator<TitleItem>() {
+            @Override
+            public int compare(TitleItem a, TitleItem b) {
+                int sa = relevanceScore(a, lq, tokens, idxMap.get(a));
+                int sb = relevanceScore(b, lq, tokens, idxMap.get(b));
+                return Integer.compare(sb, sa);
+            }
+        });
+        return copy;
+    }
+
+    private static List<TitleItem> mergeAndRankBoth(final String query, List<TitleItem> mm, List<TitleItem> mn) {
+        List<TitleItem> interleaved = interleaveLists(mm, mn, 70);
+        return rankItems(query, interleaved);
+    }
+
+    private static int relevanceScore(TitleItem item, String lq, String[] tokens, int originalIdx) {
+        String title = item != null && item.title != null
+                ? item.title.toLowerCase(Locale.US).replaceAll("\\s*·\\s*season\\s+\\d+", "").trim()
+                : "";
+        int score = 0;
+        if (title.equals(lq)) {
+            score += 2000;
+        } else if (title.startsWith(lq)) {
+            score += 1200;
+        } else if (containsWord(title, lq)) {
+            score += 700;
+        } else if (title.contains(lq)) {
+            score += 350;
+        }
+        int tokenHits = 0;
+        for (String tok : tokens) {
+            if (!tok.isEmpty() && title.contains(tok)) {
+                tokenHits++;
+            }
+        }
+        score += tokenHits * 80;
+        score -= originalIdx * 3;
+        return score;
+    }
+
+    private static boolean containsWord(String text, String word) {
+        int idx = text.indexOf(word);
+        while (idx >= 0) {
+            boolean startOk = idx == 0 || !Character.isLetterOrDigit(text.charAt(idx - 1));
+            int end = idx + word.length();
+            boolean endOk = end == text.length() || !Character.isLetterOrDigit(text.charAt(end));
+            if (startOk && endOk) {
+                return true;
+            }
+            idx = text.indexOf(word, idx + 1);
+        }
+        return false;
+    }
+
+    private void renderGrid(List<TitleItem> items, String emptyMsg, boolean showSourceBadge) {
         currentItems.clear();
         if (items != null) {
             currentItems.addAll(items);
@@ -376,8 +800,12 @@ public class SearchTabView extends FrameLayout
         gridContainer.removeAllViews();
         Context ctx = getContext();
         if (items == null || items.isEmpty()) {
-            emptyText.setText(emptyMsg);
-            emptyText.setVisibility(View.VISIBLE);
+            if (emptyMsg != null && !emptyMsg.isEmpty()) {
+                emptyText.setText(emptyMsg);
+                emptyText.setVisibility(View.VISIBLE);
+            } else {
+                emptyText.setVisibility(View.GONE);
+            }
             return;
         }
         emptyText.setVisibility(View.GONE);
@@ -395,7 +823,8 @@ public class SearchTabView extends FrameLayout
             for (int c = 0; c < cols; c++) {
                 int idx = i + c;
                 if (idx < items.size()) {
-                    LinearLayout card = CardViews.createPosterCard(ctx, items.get(idx), cardW, cardH, store);
+                    LinearLayout card = CardViews.createPosterCard(
+                            ctx, items.get(idx), cardW, cardH, store, showSourceBadge);
                     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                             cardW, ViewGroup.LayoutParams.WRAP_CONTENT);
                     if (c < cols - 1) {
@@ -421,7 +850,7 @@ public class SearchTabView extends FrameLayout
     @Override
     public void onLibraryChanged() {
         if (!currentItems.isEmpty()) {
-            renderGrid(new ArrayList<TitleItem>(currentItems), currentEmptyMsg);
+            renderGrid(new ArrayList<TitleItem>(currentItems), currentEmptyMsg, searchScope == SCOPE_ALL);
         }
     }
 
@@ -431,9 +860,7 @@ public class SearchTabView extends FrameLayout
             sourceToggleBtn.setText(store.isMovieNationActive() ? "MovieNation ⇄" : "MultiMovies ⇄");
         }
         String q = searchInput != null ? searchInput.getText().toString().trim() : "";
-        if (q.length() >= 2) {
-            runSearch(q);
-        } else {
+        if (q.isEmpty()) {
             loadSuggestions();
         }
     }

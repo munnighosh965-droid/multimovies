@@ -15,9 +15,13 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.net.URLEncoder;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -103,7 +107,21 @@ public class MultiMoviesApi {
     private static final Pattern P_AMBIENT_IMG = Pattern.compile(
             "id=\"watchAmbientImage\"[^>]+src=\"([^\"]+)\"");
 
+    private static final long SEARCH_CACHE_MS = 90 * 1000L;
+
+    private static final class CachedSearch {
+        final List<TitleItem> items;
+        final long fetchedAtMs;
+
+        CachedSearch(List<TitleItem> items, long fetchedAtMs) {
+            this.items = items;
+            this.fetchedAtMs = fetchedAtMs;
+        }
+    }
+
     private final HttpClient http;
+    private final ConcurrentHashMap<String, CachedSearch> searchCache = new ConcurrentHashMap<String, CachedSearch>();
+    private final Map<String, TitleItem> knownCatalog = new LinkedHashMap<String, TitleItem>();
 
     public MultiMoviesApi(HttpClient http) {
         this.http = http;
@@ -306,14 +324,35 @@ public class MultiMoviesApi {
     }
 
     public List<TitleItem> search(String query) throws IOException {
-        String encoded = URLEncoder.encode(query.trim(), "UTF-8");
-        JSONObject res = http.getJson("/api/search?q=" + encoded + "&limit=30");
+        String q = query != null ? query.trim() : "";
+        if (q.isEmpty()) {
+            return new ArrayList<TitleItem>();
+        }
+        String cacheKey = q.toLowerCase(Locale.US);
+        CachedSearch cached = searchCache.get(cacheKey);
+        if (cached != null && (System.currentTimeMillis() - cached.fetchedAtMs) < SEARCH_CACHE_MS) {
+            return new ArrayList<TitleItem>(cached.items);
+        }
+
         List<TitleItem> out = new ArrayList<TitleItem>();
-        Set<Long> seen = new LinkedHashSet<Long>();
-        appendSearchArray(res.optJSONArray("results"), out, seen);
-        appendSearchArray(res.optJSONArray("movies"), out, seen);
-        appendSearchArray(res.optJSONArray("tv_shows"), out, seen);
-        appendSearchArray(res.optJSONArray("series"), out, seen);
+        if (q.length() >= 2) {
+            String encoded = URLEncoder.encode(q, "UTF-8");
+            JSONObject res = http.getJson("/api/search?q=" + encoded + "&limit=30");
+            Set<Long> seen = new LinkedHashSet<Long>();
+            appendSearchArray(res.optJSONArray("results"), out, seen);
+            appendSearchArray(res.optJSONArray("movies"), out, seen);
+            appendSearchArray(res.optJSONArray("tv_shows"), out, seen);
+            appendSearchArray(res.optJSONArray("series"), out, seen);
+        }
+        if (out.isEmpty()) {
+            out.addAll(searchCachedCatalog(q));
+        }
+
+        rememberCatalog(out);
+        if (searchCache.size() > 32) {
+            searchCache.clear();
+        }
+        searchCache.put(cacheKey, new CachedSearch(new ArrayList<TitleItem>(out), System.currentTimeMillis()));
         return out;
     }
 
@@ -324,7 +363,41 @@ public class MultiMoviesApi {
         for (int i = 0; i < arr.length(); i++) {
             TitleItem item = TitleItem.fromJson(arr.optJSONObject(i));
             if (item != null && (item.titleId <= 0 || seen.add(item.titleId))) {
+                item.source = "mm";
+                if (item.poster != null && item.poster.contains("/t/p/w185/")) {
+                    item.poster = item.poster.replace("/t/p/w185/", "/t/p/w342/");
+                }
                 out.add(item);
+            }
+        }
+    }
+
+    private List<TitleItem> searchCachedCatalog(String query) {
+        List<TitleItem> out = new ArrayList<TitleItem>();
+        String lq = query.toLowerCase(Locale.US);
+        synchronized (knownCatalog) {
+            for (TitleItem item : knownCatalog.values()) {
+                if (item.title != null && item.title.toLowerCase(Locale.US).contains(lq)) {
+                    out.add(item);
+                }
+            }
+        }
+        return out;
+    }
+
+    private void rememberCatalog(List<TitleItem> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        synchronized (knownCatalog) {
+            for (TitleItem item : items) {
+                if (item != null && item.url != null && !item.url.isEmpty()) {
+                    knownCatalog.put(item.url, item);
+                    if (knownCatalog.size() > 240) {
+                        String firstKey = knownCatalog.keySet().iterator().next();
+                        knownCatalog.remove(firstKey);
+                    }
+                }
             }
         }
     }
@@ -545,9 +618,11 @@ public class MultiMoviesApi {
                 item.rating = rat;
             }
             if (!item.title.isEmpty() && !item.url.isEmpty()) {
+                item.source = "mm";
                 list.add(item);
             }
         }
+        rememberCatalog(list);
         return list;
     }
 

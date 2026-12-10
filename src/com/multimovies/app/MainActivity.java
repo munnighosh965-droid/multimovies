@@ -6,6 +6,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
 
 import com.multimovies.app.data.LibraryStore;
@@ -154,6 +155,16 @@ public class MainActivity extends Activity {
     }
 
     private void switchTab(int index) {
+        if (currentTab == TAB_SEARCH && index != TAB_SEARCH) {
+            View focused = getCurrentFocus();
+            if (focused != null) {
+                InputMethodManager imm = (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
+                if (imm != null) {
+                    imm.hideSoftInputFromWindow(focused.getWindowToken(), 0);
+                }
+                focused.clearFocus();
+            }
+        }
         currentTab = index;
         pager.animateToPage(index);
         navigator.setSelectedIndex(index);

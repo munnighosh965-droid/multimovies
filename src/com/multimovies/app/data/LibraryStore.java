@@ -53,6 +53,10 @@ public class LibraryStore {
     private static final String KEY_SPEED = "playback_speed";
     private static final String KEY_ACTIVE_SOURCE = "active_source";
     private static final String KEY_MOVIENATION_URL = "movienation_base_url";
+    private static final String KEY_MN_MIRROR_SRC = "mn_mirror_src";
+    private static final String KEY_MN_MIRROR_DEST = "mn_mirror_dest";
+    private static final String KEY_MN_MIRROR_TS = "mn_mirror_ts";
+    private static final long MIRROR_PERSIST_MS = 6 * 60 * 60 * 1000L;
 
     private static volatile LibraryStore instance;
 
@@ -72,12 +76,33 @@ public class LibraryStore {
         this.prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         HttpClient client = new HttpClient(app);
         this.api = new MultiMoviesApi(client);
+        String configuredMn = getMovieNationBaseUrl();
+        String savedSrc = prefs.getString(KEY_MN_MIRROR_SRC, "");
+        String savedDest = prefs.getString(KEY_MN_MIRROR_DEST, "");
+        long savedTs = prefs.getLong(KEY_MN_MIRROR_TS, 0L);
+        if (configuredMn.equals(savedSrc)
+                && !savedDest.isEmpty()
+                && !savedDest.equals(configuredMn)
+                && (System.currentTimeMillis() - savedTs) < MIRROR_PERSIST_MS) {
+            HttpClient.seedOriginMapping(configuredMn, savedDest, MIRROR_PERSIST_MS);
+        }
         this.movieNationApi = new MovieNationApi(client, new MovieNationApi.BaseUrlProvider() {
             @Override
             public String getBaseUrl() {
                 return getMovieNationBaseUrl();
             }
         });
+        this.movieNationApi.setMirrorListener(new MovieNationApi.MirrorListener() {
+            @Override
+            public void onMirrorResolved(String configuredBase, String canonicalBase) {
+                prefs.edit()
+                        .putString(KEY_MN_MIRROR_SRC, configuredBase)
+                        .putString(KEY_MN_MIRROR_DEST, canonicalBase)
+                        .putLong(KEY_MN_MIRROR_TS, System.currentTimeMillis())
+                        .apply();
+            }
+        });
+        this.movieNationApi.warmupAsync();
     }
 
     public static LibraryStore get(Context context) {
@@ -142,7 +167,16 @@ public class LibraryStore {
         while (clean.endsWith("/")) {
             clean = clean.substring(0, clean.length() - 1);
         }
-        prefs.edit().putString(KEY_MOVIENATION_URL, clean).apply();
+        HttpClient.invalidateOriginMapping(getMovieNationBaseUrl());
+        HttpClient.invalidateOriginMapping(clean);
+        prefs.edit()
+                .putString(KEY_MOVIENATION_URL, clean)
+                .remove(KEY_MN_MIRROR_SRC)
+                .remove(KEY_MN_MIRROR_DEST)
+                .remove(KEY_MN_MIRROR_TS)
+                .apply();
+        movieNationApi.invalidateCaches();
+        movieNationApi.warmupAsync();
         if (isMovieNationActive()) {
             mainHandler.post(new Runnable() {
                 @Override

@@ -22,6 +22,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Random;
 import java.util.TreeMap;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -32,11 +37,19 @@ public class MovieNationApi {
         String getBaseUrl();
     }
 
+    public interface MirrorListener {
+        void onMirrorResolved(String configuredBase, String canonicalBase);
+    }
+
     public static final String DEFAULT_BASE_URL = "https://movienation.bond";
     private static final String DEFAULT_BOLLYDRIVE = "https://bollydrive.bond";
     private static final String DEFAULT_IMDB_PLAY = "https://salov447hev.com/play/";
     private static final long MOVIENATION_ID_OFFSET = 2_000_000_000L;
     private static final long HEALTH_CACHE_MS = 10 * 60 * 1000L;
+    private static final long HOME_CACHE_MS = 90 * 1000L;
+    private static final long SEARCH_CACHE_MS = 120 * 1000L;
+    private static final long HUB_CACHE_MS = 120 * 1000L;
+    private static final long CHECK_CACHE_MS = 5 * 60 * 1000L;
 
     private static final Pattern P_CARD = Pattern.compile(
             "<a([^>]*class=[\"'][^\"']*wp-dle-generated-card[^\"']*[\"'][^>]*)>([\\s\\S]*?)</a>",
@@ -76,16 +89,78 @@ public class MovieNationApi {
         long fetchedAtMs = 0L;
     }
 
+    private static final class CachedSearch {
+        final List<TitleItem> items;
+        final long fetchedAtMs;
+
+        CachedSearch(List<TitleItem> items, long fetchedAtMs) {
+            this.items = items;
+            this.fetchedAtMs = fetchedAtMs;
+        }
+    }
+
+    private static final class CachedValue<T> {
+        final T value;
+        final long fetchedAtMs;
+
+        CachedValue(T value, long fetchedAtMs) {
+            this.value = value;
+            this.fetchedAtMs = fetchedAtMs;
+        }
+    }
+
     private final HttpClient http;
     private final BaseUrlProvider baseUrlProvider;
+    private final ExecutorService netPool = Executors.newFixedThreadPool(4);
+    private volatile MirrorListener mirrorListener;
     private volatile StreamConfig cachedConfig;
+    private volatile HomeFeed cachedHomeFeed;
+    private volatile String cachedHomeBase = "";
+    private volatile long cachedHomeAtMs = 0L;
+    private volatile List<TitleItem> cachedRecent = new ArrayList<TitleItem>();
+    private volatile long cachedRecentAtMs = 0L;
+    private final ConcurrentHashMap<String, CachedSearch> searchCache = new ConcurrentHashMap<String, CachedSearch>();
+    private final ConcurrentHashMap<String, CachedValue<Boolean>> imdbPlayableCache = new ConcurrentHashMap<String, CachedValue<Boolean>>();
+    private final ConcurrentHashMap<String, CachedValue<Boolean>> r2ReadyCache = new ConcurrentHashMap<String, CachedValue<Boolean>>();
+    private final ConcurrentHashMap<String, CachedValue<String>> hubHtmlCache = new ConcurrentHashMap<String, CachedValue<String>>();
+    private final Map<String, TitleItem> knownCatalog = new LinkedHashMap<String, TitleItem>();
 
     public MovieNationApi(HttpClient http, BaseUrlProvider baseUrlProvider) {
         this.http = http;
         this.baseUrlProvider = baseUrlProvider;
     }
 
-    public String getBaseUrl() {
+    public void setMirrorListener(MirrorListener listener) {
+        this.mirrorListener = listener;
+    }
+
+    /** Pre-resolves redirect mirror and warms stream config asynchronously so UI taps stay fast. */
+    public void warmupAsync() {
+        netPool.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    getBaseUrl();
+                    getStreamConfig();
+                } catch (Exception ignored) {
+                }
+            }
+        });
+    }
+
+    public void invalidateCaches() {
+        cachedHomeFeed = null;
+        cachedHomeAtMs = 0L;
+        cachedHomeBase = "";
+        cachedRecent = new ArrayList<TitleItem>();
+        cachedRecentAtMs = 0L;
+        searchCache.clear();
+        synchronized (knownCatalog) {
+            knownCatalog.clear();
+        }
+    }
+
+    public String getConfiguredBaseUrl() {
         String raw = baseUrlProvider != null ? baseUrlProvider.getBaseUrl() : DEFAULT_BASE_URL;
         if (raw == null || raw.trim().isEmpty()) {
             return DEFAULT_BASE_URL;
@@ -100,9 +175,25 @@ public class MovieNationApi {
         return trimmed;
     }
 
+    public String getBaseUrl() {
+        String configured = getConfiguredBaseUrl();
+        String resolved = http.resolveCanonicalBase(configured, siteHeadersFor(configured));
+        if (resolved == null || resolved.isEmpty()) {
+            return configured;
+        }
+        MirrorListener listener = mirrorListener;
+        if (listener != null && !resolved.equals(configured)) {
+            listener.onMirrorResolved(configured, resolved);
+        }
+        return resolved;
+    }
+
     private Map<String, String> siteHeaders() {
+        return siteHeadersFor(getBaseUrl());
+    }
+
+    private Map<String, String> siteHeadersFor(String base) {
         Map<String, String> h = new HashMap<String, String>();
-        String base = getBaseUrl();
         h.put("Origin", base);
         h.put("Referer", base + "/");
         return h;
@@ -143,9 +234,41 @@ public class MovieNationApi {
     }
 
     public HomeFeed fetchHome() throws IOException {
-        String base = getBaseUrl();
-        String homeHtml = http.getExternal(base + "/", siteHeaders());
-        List<TitleItem> latest = parseCards(homeHtml, base);
+        final String base = getBaseUrl();
+        long now = System.currentTimeMillis();
+        HomeFeed cached = cachedHomeFeed;
+        if (cached != null && base.equals(cachedHomeBase) && (now - cachedHomeAtMs) < HOME_CACHE_MS) {
+            return cached;
+        }
+
+        final Map<String, String> headers = siteHeadersFor(base);
+        Future<List<TitleItem>> homeFut = netPool.submit(new Callable<List<TitleItem>>() {
+            @Override
+            public List<TitleItem> call() throws Exception {
+                String homeHtml = http.getExternal(base + "/", headers);
+                return parseCards(homeHtml, base);
+            }
+        });
+        Future<List<TitleItem>> hollywoodFut = fetchShelfAsync("/hollywood-hindi-movies/", base, headers);
+        Future<List<TitleItem>> seriesFut = fetchShelfAsync("/web-series/", base, headers);
+        Future<List<TitleItem>> bollywoodFut = fetchShelfAsync("/bollywood-movies/", base, headers);
+
+        List<TitleItem> latest;
+        try {
+            latest = homeFut.get();
+        } catch (Exception e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException) {
+                throw (IOException) cause;
+            }
+            throw new IOException(e.getMessage(), e);
+        }
+
+        rememberCatalog(latest);
+        cachedRecent = latest.size() > 24
+                ? new ArrayList<TitleItem>(latest.subList(0, 24))
+                : new ArrayList<TitleItem>(latest);
+        cachedRecentAtMs = System.currentTimeMillis();
 
         HomeFeed feed = new HomeFeed();
         int heroLimit = Math.min(8, latest.size());
@@ -173,17 +296,38 @@ public class MovieNationApi {
             feed.shelves.add(sLatest);
         }
 
-        addCategoryShelf(feed, "HOLLYWOOD HINDI", "Hollywood Hindi Dubbed", "/hollywood-hindi-movies/", base);
-        addCategoryShelf(feed, "BINGE SERIES", "Web Series & Originals", "/web-series/", base);
-        addCategoryShelf(feed, "INDIAN CINEMA", "Bollywood Releases", "/bollywood-movies/", base);
+        appendShelfFuture(feed, "HOLLYWOOD HINDI", "Hollywood Hindi Dubbed", "/hollywood-hindi-movies/", hollywoodFut);
+        appendShelfFuture(feed, "BINGE SERIES", "Web Series & Originals", "/web-series/", seriesFut);
+        appendShelfFuture(feed, "INDIAN CINEMA", "Bollywood Releases", "/bollywood-movies/", bollywoodFut);
+
+        cachedHomeFeed = feed;
+        cachedHomeBase = base;
+        cachedHomeAtMs = System.currentTimeMillis();
         return feed;
     }
 
-    private void addCategoryShelf(HomeFeed feed, String kicker, String title, String path, String base) {
+    private Future<List<TitleItem>> fetchShelfAsync(final String path, final String base,
+                                                    final Map<String, String> headers) {
+        return netPool.submit(new Callable<List<TitleItem>>() {
+            @Override
+            public List<TitleItem> call() {
+                try {
+                    String html = http.getExternal(buildPageUrl(base, path, 1), headers);
+                    List<TitleItem> items = parseCards(html, base);
+                    rememberCatalog(items);
+                    return items;
+                } catch (Exception ignored) {
+                    return new ArrayList<TitleItem>();
+                }
+            }
+        });
+    }
+
+    private void appendShelfFuture(HomeFeed feed, String kicker, String title, String path,
+                                   Future<List<TitleItem>> fut) {
         try {
-            String html = http.getExternal(buildPageUrl(base, path, 1), siteHeaders());
-            List<TitleItem> items = parseCards(html, base);
-            if (!items.isEmpty()) {
+            List<TitleItem> items = fut.get();
+            if (items != null && !items.isEmpty()) {
                 HomeFeed.Shelf shelf = new HomeFeed.Shelf(kicker, title, path);
                 for (int i = 0; i < Math.min(18, items.size()); i++) {
                     shelf.items.add(items.get(i));
@@ -198,11 +342,12 @@ public class MovieNationApi {
         String base = getBaseUrl();
         int safePage = Math.max(1, page);
         String url = buildPageUrl(base, path, safePage);
-        String html = http.getExternal(url, siteHeaders());
+        String html = http.getExternal(url, siteHeadersFor(base));
 
         CatalogPage out = new CatalogPage();
         out.currentPage = safePage;
         out.items.addAll(parseCards(html, base));
+        rememberCatalog(out.items);
 
         int maxPage = safePage;
         Matcher pn = P_PAGE_NUMBERS.matcher(html);
@@ -229,37 +374,134 @@ public class MovieNationApi {
     }
 
     public List<TitleItem> fetchRecentSuggestions() throws IOException {
+        long now = System.currentTimeMillis();
+        List<TitleItem> recent = cachedRecent;
+        if (recent != null && !recent.isEmpty() && (now - cachedRecentAtMs) < HOME_CACHE_MS) {
+            return new ArrayList<TitleItem>(recent);
+        }
         String base = getBaseUrl();
-        String html = http.getExternal(base + "/", siteHeaders());
+        String html = http.getExternal(base + "/", siteHeadersFor(base));
         List<TitleItem> list = parseCards(html, base);
-        return list.size() > 24 ? new ArrayList<TitleItem>(list.subList(0, 24)) : list;
+        rememberCatalog(list);
+        List<TitleItem> trimmed = list.size() > 24
+                ? new ArrayList<TitleItem>(list.subList(0, 24))
+                : new ArrayList<TitleItem>(list);
+        cachedRecent = trimmed;
+        cachedRecentAtMs = System.currentTimeMillis();
+        return new ArrayList<TitleItem>(trimmed);
+    }
+
+    public List<TitleItem> searchCachedCatalog(String query) {
+        List<TitleItem> out = new ArrayList<TitleItem>();
+        if (query == null || query.trim().isEmpty()) {
+            return out;
+        }
+        String[] tokens = query.trim().toLowerCase(Locale.US).split("\\s+");
+        synchronized (knownCatalog) {
+            for (TitleItem item : knownCatalog.values()) {
+                String hay = (item.title + " " + item.year + " " + item.quality).toLowerCase(Locale.US);
+                boolean ok = true;
+                for (String t : tokens) {
+                    if (!t.isEmpty() && !hay.contains(t)) {
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) {
+                    out.add(copyTitle(item));
+                }
+            }
+        }
+        return out;
+    }
+
+    private void rememberCatalog(List<TitleItem> items) {
+        if (items == null || items.isEmpty()) {
+            return;
+        }
+        synchronized (knownCatalog) {
+            for (TitleItem item : items) {
+                if (item != null && item.url != null && !item.url.isEmpty()) {
+                    knownCatalog.put(item.url, item);
+                    if (knownCatalog.size() > 260) {
+                        String firstKey = knownCatalog.keySet().iterator().next();
+                        knownCatalog.remove(firstKey);
+                    }
+                }
+            }
+        }
     }
 
     public List<TitleItem> search(String query) throws IOException {
-        if (query == null || query.trim().isEmpty()) {
+        String q = query != null ? query.trim() : "";
+        if (q.isEmpty()) {
             return new ArrayList<TitleItem>();
         }
+        String cacheKey = q.toLowerCase(Locale.US);
+        CachedSearch cached = searchCache.get(cacheKey);
+        if (cached != null && (System.currentTimeMillis() - cached.fetchedAtMs) < SEARCH_CACHE_MS) {
+            return new ArrayList<TitleItem>(cached.items);
+        }
+
         String base = getBaseUrl();
-        String encoded = URLEncoder.encode(query.trim(), "UTF-8");
-        String form = "do=search&subaction=search&full_search=0&search_start=0&result_from=1&story=" + encoded;
-        String html = http.postFormExternal(base + "/", form, siteHeaders());
-        return parseCards(html, base);
+        Map<String, String> headers = siteHeadersFor(base);
+        String encoded = URLEncoder.encode(q, "UTF-8");
+        String searchUrl = base + "/index.php?do=search&subaction=search&full_search=0&search_start=0&result_from=1&story=" + encoded;
+        String html = http.getExternal(searchUrl, headers);
+        List<TitleItem> items = parseCards(html, base);
+
+        // Fallback to POST if GET did not return search cards and did not state zero matches.
+        if (items.isEmpty() && !html.toLowerCase(Locale.US).contains("did not yield any results")) {
+            String form = "do=search&subaction=search&full_search=0&search_start=0&result_from=1&story=" + encoded;
+            try {
+                String postHtml = http.postFormExternal(base + "/", form, headers);
+                List<TitleItem> postItems = parseCards(postHtml, base);
+                if (!postItems.isEmpty()) {
+                    items = postItems;
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        rememberCatalog(items);
+        if (searchCache.size() > 32) {
+            searchCache.clear();
+        }
+        searchCache.put(cacheKey, new CachedSearch(new ArrayList<TitleItem>(items), System.currentTimeMillis()));
+        return items;
     }
 
     public TitleItem discoverSurprise() throws IOException {
-        int page = 1 + new Random().nextInt(3);
-        CatalogPage cat = fetchCatalog("/", page);
-        if (cat.items.isEmpty()) {
+        List<TitleItem> pool = cachedRecent;
+        if (pool == null || pool.isEmpty()) {
+            int page = 1 + new Random().nextInt(3);
+            CatalogPage cat = fetchCatalog("/", page);
+            pool = cat.items;
+        }
+        if (pool.isEmpty()) {
             return null;
         }
-        return cat.items.get(new Random().nextInt(cat.items.size()));
+        return pool.get(new Random().nextInt(pool.size()));
     }
 
     public TitleDetail fetchDetail(String pathOrUrl) throws IOException {
-        String base = getBaseUrl();
+        final String base = getBaseUrl();
+        final Map<String, String> headers = siteHeadersFor(base);
         String targetUrl = resolveSiteUrl(base, pathOrUrl);
-        String html = http.getExternal(targetUrl, siteHeaders());
-        StreamConfig cfg = getStreamConfig();
+
+        Future<StreamConfig> cfgFuture = netPool.submit(new Callable<StreamConfig>() {
+            @Override
+            public StreamConfig call() {
+                return getStreamConfig();
+            }
+        });
+        String html = http.getExternal(targetUrl, headers);
+        StreamConfig cfg;
+        try {
+            cfg = cfgFuture.get();
+        } catch (Exception e) {
+            cfg = getStreamConfig();
+        }
 
         TitleDetail detail = new TitleDetail();
         detail.genres = "";
@@ -331,7 +573,8 @@ public class MovieNationApi {
             }
         }
 
-        // IMDb ID from DLE_IMDB_ID
+        // Scan IMDb ID first, then scan BollyDrive /episodes/<hash> hubs & single /file/<id> links
+        // so all remote checks can run concurrently.
         String imdbId = "";
         Matcher imdbM = P_IMDB_VAR.matcher(html);
         if (imdbM.find()) {
@@ -340,21 +583,18 @@ public class MovieNationApi {
                 imdbId = candidate;
             }
         }
-
-        // Check IMDb Instant Stream server (works for movies and season packs)
-        ServerSource imdbServer = null;
-        if (cfg.imdbEnabled && !imdbId.isEmpty()) {
-            if (checkImdbPlayable(cfg.imdbCheckUrl, imdbId, base)) {
-                imdbServer = new ServerSource();
-                imdbServer.id = "mn_imdb";
-                imdbServer.name = "Instant HD Stream";
-                imdbServer.type = "iframe";
-                imdbServer.url = cfg.imdbPlayUrl + imdbId;
-                imdbServer.quality = "HD";
-            }
+        final String finalImdbId = imdbId;
+        final StreamConfig finalCfg = cfg;
+        Future<Boolean> imdbPlayableFut = null;
+        if (finalCfg.imdbEnabled && !finalImdbId.isEmpty()) {
+            imdbPlayableFut = netPool.submit(new Callable<Boolean>() {
+                @Override
+                public Boolean call() {
+                    return checkImdbPlayable(finalCfg.imdbCheckUrl, finalImdbId, base);
+                }
+            });
         }
 
-        // Scan BollyDrive /episodes/<hash> hubs & single /file/<id> links
         Map<String, String> hubLinks = new LinkedHashMap<String, String>(); // quality -> hubUrl
         Map<String, String> normalFileIds = new LinkedHashMap<String, String>();
         Map<String, String> hevcFileIds = new LinkedHashMap<String, String>();
@@ -395,27 +635,40 @@ public class MovieNationApi {
 
         boolean isSeasonPack = item.isSeries() || !hubLinks.isEmpty() || hasSeasonZip;
 
-        // 1) Web Series with individual episode hubs on BollyDrive
         if (!hubLinks.isEmpty()) {
             int seasonNum = parseSeasonFromTitle(rawH1);
             detail.currentSeason = seasonNum;
             detail.currentEpisode = 1;
             detail.seasons.add(new SeasonInfo(seasonNum, "Season " + seasonNum));
 
+            // Fetch all episode hubs concurrently instead of sequentially.
+            Map<String, Future<String>> hubHtmlFutures = new LinkedHashMap<String, Future<String>>();
+            for (final Map.Entry<String, String> entry : hubLinks.entrySet()) {
+                final String hubUrl = entry.getValue();
+                hubHtmlFutures.put(entry.getKey(), netPool.submit(new Callable<String>() {
+                    @Override
+                    public String call() {
+                        return fetchHubHtml(hubUrl, headers);
+                    }
+                }));
+            }
+
             TreeMap<Integer, Map<String, String>> epQualityMap = new TreeMap<Integer, Map<String, String>>();
             String[] qPriority = {"720", "1080", "480"};
             for (String q : qPriority) {
-                String hubUrl = hubLinks.get(q);
-                if (hubUrl == null) continue;
-                parseEpisodeHub(hubUrl, q, epQualityMap);
-            }
-            // Fallback for any other quality label keys
-            for (Map.Entry<String, String> entry : hubLinks.entrySet()) {
-                String q = entry.getKey();
-                if (!"720".equals(q) && !"1080".equals(q) && !"480".equals(q)) {
-                    parseEpisodeHub(entry.getValue(), q, epQualityMap);
+                Future<String> f = hubHtmlFutures.get(q);
+                if (f != null) {
+                    parseEpisodeHubHtml(safeGetStr(f), q, epQualityMap);
                 }
             }
+            for (Map.Entry<String, Future<String>> entry : hubHtmlFutures.entrySet()) {
+                String q = entry.getKey();
+                if (!"720".equals(q) && !"1080".equals(q) && !"480".equals(q)) {
+                    parseEpisodeHubHtml(safeGetStr(entry.getValue()), q, epQualityMap);
+                }
+            }
+
+            ServerSource imdbServer = buildImdbServerIfReady(imdbPlayableFut, cfg, imdbId);
 
             boolean checkedFirstEpR2 = false;
             boolean firstEpR2Ready = false;
@@ -434,7 +687,7 @@ public class MovieNationApi {
                     boolean ready = false;
                     if (!checkedFirstEpR2) {
                         checkedFirstEpR2 = true;
-                        ready = checkR2Ready(cfg.r2ApiUrl, query);
+                        ready = checkR2Ready(cfg.r2ApiUrl, query, headers);
                         firstEpR2Ready = ready;
                     }
                     epR2 = new ServerSource();
@@ -462,7 +715,7 @@ public class MovieNationApi {
                 detail.servers.add(imdbServer);
             }
         } else {
-            // 2) Movie or Single-File Post
+            // 2) Movie or Single-File Post: run R2 check in parallel with IMDb check.
             Map<String, String> mergedIds = new LinkedHashMap<String, String>();
             for (String q : new String[]{"480", "720", "1080"}) {
                 String id = normalFileIds.containsKey(q) ? normalFileIds.get(q) : hevcFileIds.get(q);
@@ -471,21 +724,33 @@ public class MovieNationApi {
                 }
             }
 
-            ServerSource r2Server = null;
-            boolean r2Ready = false;
-            if (cfg.r2Enabled && !mergedIds.isEmpty() && !isSeasonPack) {
-                String qStr = buildIdsQuery(mergedIds);
-                if (!qStr.isEmpty()) {
-                    r2Ready = checkR2Ready(cfg.r2ApiUrl, qStr);
-                    if (r2Ready || cfg.r2DleUpload) {
-                        r2Server = new ServerSource();
-                        r2Server.id = "bd_r2";
-                        r2Server.name = r2Ready ? "BollyDrive R2 HD" : "BollyDrive R2 (Prepare & Play)";
-                        r2Server.type = "iframe";
-                        r2Server.url = cfg.r2PlayUrl + "?" + qStr + "&q=auto";
-                        r2Server.quality = bestQualityLabel(mergedIds);
+            final String qStr = (!isSeasonPack && cfg.r2Enabled && !mergedIds.isEmpty())
+                    ? buildIdsQuery(mergedIds) : "";
+            Future<Boolean> r2ReadyFut = null;
+            if (!qStr.isEmpty()) {
+                r2ReadyFut = netPool.submit(new Callable<Boolean>() {
+                    @Override
+                    public Boolean call() {
+                        return checkR2Ready(finalCfg.r2ApiUrl, qStr, headers);
                     }
+                });
+            }
+
+            boolean r2Ready = false;
+            if (r2ReadyFut != null) {
+                try {
+                    r2Ready = Boolean.TRUE.equals(r2ReadyFut.get());
+                } catch (Exception ignored) {
                 }
+            }
+            ServerSource r2Server = null;
+            if (!qStr.isEmpty() && (r2Ready || cfg.r2DleUpload)) {
+                r2Server = new ServerSource();
+                r2Server.id = "bd_r2";
+                r2Server.name = r2Ready ? "BollyDrive R2 HD" : "BollyDrive R2 (Prepare & Play)";
+                r2Server.type = "iframe";
+                r2Server.url = cfg.r2PlayUrl + "?" + qStr + "&q=auto";
+                r2Server.quality = bestQualityLabel(mergedIds);
             }
 
             ServerSource photosServer = null;
@@ -501,6 +766,8 @@ public class MovieNationApi {
                     photosServer.quality = "HD";
                 }
             }
+
+            ServerSource imdbServer = buildImdbServerIfReady(imdbPlayableFut, cfg, imdbId);
 
             if (r2Ready) {
                 if (r2Server != null) detail.servers.add(r2Server);
@@ -524,9 +791,57 @@ public class MovieNationApi {
         return detail;
     }
 
-    private void parseEpisodeHub(String hubUrl, String qualityKey, TreeMap<Integer, Map<String, String>> epMap) {
+    private ServerSource buildImdbServerIfReady(Future<Boolean> fut, StreamConfig cfg, String imdbId) {
+        if (fut == null || imdbId == null || imdbId.isEmpty()) {
+            return null;
+        }
         try {
-            String hubHtml = http.getExternal(hubUrl, siteHeaders());
+            if (Boolean.TRUE.equals(fut.get())) {
+                ServerSource imdbServer = new ServerSource();
+                imdbServer.id = "mn_imdb";
+                imdbServer.name = "Instant HD Stream";
+                imdbServer.type = "iframe";
+                imdbServer.url = cfg.imdbPlayUrl + imdbId;
+                imdbServer.quality = "HD";
+                return imdbServer;
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static String safeGetStr(Future<String> f) {
+        try {
+            String s = f.get();
+            return s != null ? s : "";
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private String fetchHubHtml(String hubUrl, Map<String, String> headers) {
+        CachedValue<String> cached = hubHtmlCache.get(hubUrl);
+        long now = System.currentTimeMillis();
+        if (cached != null && (now - cached.fetchedAtMs) < HUB_CACHE_MS) {
+            return cached.value;
+        }
+        try {
+            String html = http.getExternal(hubUrl, headers);
+            if (hubHtmlCache.size() > 24) {
+                hubHtmlCache.clear();
+            }
+            hubHtmlCache.put(hubUrl, new CachedValue<String>(html, now));
+            return html;
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private void parseEpisodeHubHtml(String hubHtml, String qualityKey, TreeMap<Integer, Map<String, String>> epMap) {
+        if (hubHtml == null || hubHtml.isEmpty()) {
+            return;
+        }
+        try {
             Matcher m = P_LINK_TAG.matcher(hubHtml);
             int seq = 0;
             while (m.find()) {
@@ -560,24 +875,46 @@ public class MovieNationApi {
         }
     }
 
-    private boolean checkR2Ready(String r2ApiUrl, String idsQuery) {
+    private boolean checkR2Ready(String r2ApiUrl, String idsQuery, Map<String, String> headers) {
+        String key = r2ApiUrl + "?" + idsQuery;
+        long now = System.currentTimeMillis();
+        CachedValue<Boolean> cached = r2ReadyCache.get(key);
+        if (cached != null && (now - cached.fetchedAtMs) < HUB_CACHE_MS) {
+            return Boolean.TRUE.equals(cached.value);
+        }
         try {
-            String url = r2ApiUrl + "?action=prefetch&" + idsQuery + "&_t=" + System.currentTimeMillis();
-            JSONObject obj = http.getJsonExternal(url, siteHeaders());
+            String url = r2ApiUrl + "?action=prefetch&" + idsQuery + "&_t=" + now;
+            JSONObject obj = http.getJsonExternal(url, headers);
             String status = obj.optString("status", "");
             JSONArray sources = obj.optJSONArray("sources");
-            return "ready".equalsIgnoreCase(status) && sources != null && sources.length() > 0;
+            boolean ready = "ready".equalsIgnoreCase(status) && sources != null && sources.length() > 0;
+            if (r2ReadyCache.size() > 40) {
+                r2ReadyCache.clear();
+            }
+            r2ReadyCache.put(key, new CachedValue<Boolean>(ready, now));
+            return ready;
         } catch (Exception ignored) {
             return false;
         }
     }
 
     private boolean checkImdbPlayable(String imdbCheckBase, String imdbId, String base) {
+        String key = imdbCheckBase + imdbId;
+        long now = System.currentTimeMillis();
+        CachedValue<Boolean> cached = imdbPlayableCache.get(key);
+        if (cached != null && (now - cached.fetchedAtMs) < CHECK_CACHE_MS) {
+            return Boolean.TRUE.equals(cached.value);
+        }
         try {
             Map<String, String> headers = new HashMap<String, String>();
             headers.put("Referer", base + "/");
-            String body = http.getExternal(imdbCheckBase + imdbId, headers);
-            return body != null && (body.contains("HDVBPlayer") || body.contains("player-") || body.contains("playerjs"));
+            String body = http.getExternal(key, headers);
+            boolean ok = body != null && (body.contains("HDVBPlayer") || body.contains("player-") || body.contains("playerjs"));
+            if (imdbPlayableCache.size() > 60) {
+                imdbPlayableCache.clear();
+            }
+            imdbPlayableCache.put(key, new CachedValue<Boolean>(ok, now));
+            return ok;
         } catch (Exception ignored) {
             return false;
         }
