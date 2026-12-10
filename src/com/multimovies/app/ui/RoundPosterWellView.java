@@ -44,9 +44,9 @@ public class RoundPosterWellView extends View {
         void onFocusedChanged(TitleItem item, int indexInCatalog, int ringPage, int totalRingPages);
     }
 
-    private static final int TIERS = 3;
+    private static final int TIERS = 5;
     private static final int SLOTS_PER_RING = 16;
-    public static final int PANELS_PER_PAGE = TIERS * SLOTS_PER_RING; // 48 panels at once
+    public static final int PANELS_PER_PAGE = TIERS * SLOTS_PER_RING; // 80 panels at once like website rotunda
 
     private static final class PanelSlot {
         int tier;
@@ -96,12 +96,16 @@ public class RoundPosterWellView extends View {
     private int ringPage = 0;
     private float spinAngle = 0f;
     private float spinVel = 0f;
+    private float verticalShift = 0f;
+    private int topSafePx = 0;
+    private int bottomSafePx = 0;
     private long lastFrameMs = 0L;
-    private boolean isDraggingX = false;
+    private int dragMode = 0; // 0=none, 1=horizontal, 2=vertical
     private boolean touchDown = false;
     private float downX = 0f;
     private float downY = 0f;
     private float lastMoveX = 0f;
+    private float lastMoveY = 0f;
     private long downTimeMs = 0L;
     private int lastFocusedCatalogIdx = -1;
     private boolean animScheduled = false;
@@ -157,6 +161,12 @@ public class RoundPosterWellView extends View {
         this.listener = listener;
     }
 
+    public void setSafeInsets(int topPx, int bottomPx) {
+        this.topSafePx = Math.max(0, topPx);
+        this.bottomSafePx = Math.max(0, bottomPx);
+        invalidate();
+    }
+
     public int getRingPage() {
         return ringPage;
     }
@@ -195,6 +205,7 @@ public class RoundPosterWellView extends View {
             ringPage = 0;
             spinAngle = 0f;
             spinVel = 0f;
+            verticalShift = 0f;
             lastFocusedCatalogIdx = -1;
         } else if (ringPage >= getTotalRingPages()) {
             ringPage = Math.max(0, getTotalRingPages() - 1);
@@ -265,7 +276,7 @@ public class RoundPosterWellView extends View {
             public void onBitmap(String loadedUrl, Bitmap bitmap) {
                 pendingUrls.remove(loadedUrl);
                 if (bitmap != null && !bitmap.isRecycled()) {
-                    if (slotBitmaps.size() > 96) {
+                    if (slotBitmaps.size() > 180) {
                         slotBitmaps.clear();
                     }
                     slotBitmaps.put(loadedUrl, bitmap);
@@ -312,9 +323,9 @@ public class RoundPosterWellView extends View {
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 touchDown = true;
-                isDraggingX = false;
+                dragMode = 0;
                 downX = lastMoveX = ev.getX();
-                downY = ev.getY();
+                downY = lastMoveY = ev.getY();
                 downTimeMs = SystemClock.uptimeMillis();
                 spinVel = 0f;
                 ViewParent p = getParent();
@@ -326,20 +337,25 @@ public class RoundPosterWellView extends View {
             case MotionEvent.ACTION_MOVE:
                 float dxTotal = ev.getX() - downX;
                 float dyTotal = ev.getY() - downY;
-                if (!isDraggingX && Math.abs(dyTotal) > touchSlop && Math.abs(dyTotal) > Math.abs(dxTotal) * 1.15f) {
-                    // Yield vertical gesture back to parent ScrollView
-                    touchDown = false;
-                    ViewParent parent = getParent();
-                    if (parent != null) {
-                        parent.requestDisallowInterceptTouchEvent(false);
+                if (dragMode == 0) {
+                    if (Math.abs(dxTotal) > touchSlop * 1.15f && Math.abs(dxTotal) >= Math.abs(dyTotal)) {
+                        dragMode = 1;
+                    } else if (Math.abs(dyTotal) > touchSlop * 1.15f && Math.abs(dyTotal) > Math.abs(dxTotal)) {
+                        dragMode = 2;
                     }
-                    return false;
                 }
-                if (Math.abs(dxTotal) > touchSlop * 1.15f) {
-                    isDraggingX = true;
+                if (dragMode == 2) {
+                    float stepDy = ev.getY() - lastMoveY;
+                    lastMoveY = ev.getY();
+                    float h = Math.max(1f, getHeight());
+                    float maxShift = h * 0.22f;
+                    verticalShift = Math.max(-maxShift, Math.min(maxShift, verticalShift + stepDy * 0.85f));
+                    invalidate();
+                    return true;
                 }
                 float stepDx = ev.getX() - lastMoveX;
                 lastMoveX = ev.getX();
+                lastMoveY = ev.getY();
                 float w = Math.max(1f, getWidth());
                 float dAngle = (stepDx / w) * 3.1f;
                 spinAngle += dAngle;
@@ -354,7 +370,7 @@ public class RoundPosterWellView extends View {
                 if (pr != null) {
                     pr.requestDisallowInterceptTouchEvent(false);
                 }
-                if (!isDraggingX && ev.getActionMasked() == MotionEvent.ACTION_UP
+                if (dragMode == 0 && ev.getActionMasked() == MotionEvent.ACTION_UP
                         && (SystemClock.uptimeMillis() - downTimeMs) < 420L) {
                     float dist = (float) Math.hypot(ev.getX() - downX, ev.getY() - downY);
                     if (dist < touchSlop * 1.6f) {
@@ -364,7 +380,7 @@ public class RoundPosterWellView extends View {
                         }
                     }
                 }
-                isDraggingX = false;
+                dragMode = 0;
                 invalidate();
                 return true;
         }
@@ -456,18 +472,23 @@ public class RoundPosterWellView extends View {
         canvas.drawRect(0f, 0f, w, h, glowAmberPaint);
         canvas.drawRect(0f, 0f, w, h, glowCrimsonPaint);
 
+        float topPad = topSafePx > 0 ? topSafePx : h * 0.16f;
+        float bottomPad = bottomSafePx > 0 ? bottomSafePx : h * 0.11f;
+        float usableH = Math.max(GlassStyle.dp(getContext(), 240), h - topPad - bottomPad);
+
         float cx = w * 0.5f;
-        float cy = h * 0.485f;
-        float rx = w * 0.425f;
-        float ry = rx * 0.25f;
-        float tierGap = h * 0.245f;
-        float baseCardW = Math.min(w * 0.175f, GlassStyle.dp(getContext(), 92));
+        float cy = topPad + usableH * 0.50f + verticalShift;
+        float rx = w * 0.44f;
+        float ry = rx * 0.23f;
+        float tierGap = Math.max(GlassStyle.dp(getContext(), 84), usableH * 0.175f);
+        float baseCardW = Math.min(w * 0.185f, Math.min(tierGap * 0.78f, GlassStyle.dp(getContext(), 98)));
         float baseCardH = baseCardW * 1.46f;
         float radiusCorner = GlassStyle.dp(getContext(), 9);
 
         // 2. Floor sanctuary crimson halo ring
-        ovalRect.set(cx - rx * 0.72f, h * 0.80f - ry * 0.65f,
-                cx + rx * 0.72f, h * 0.80f + ry * 0.65f);
+        float floorY = cy + 2.15f * tierGap;
+        ovalRect.set(cx - rx * 0.72f, floorY - ry * 0.65f,
+                cx + rx * 0.72f, floorY + ry * 0.65f);
         canvas.drawOval(ovalRect, floorRingPaint);
 
         if (activePanels.isEmpty()) {
@@ -478,6 +499,7 @@ public class RoundPosterWellView extends View {
         PanelSlot frontFocus = null;
         float bestFrontScore = -999f;
 
+        float tiltOffset = (verticalShift / Math.max(1f, usableH)) * 18f;
         for (int i = 0; i < activePanels.size(); i++) {
             PanelSlot ps = activePanels.get(i);
             float t = ps.theta + spinAngle;
@@ -486,7 +508,7 @@ public class RoundPosterWellView extends View {
 
             ps.depth = cosT;
             ps.scale = 0.58f + 0.44f * ((cosT + 1f) * 0.5f);
-            float tierCenterY = cy + (ps.tier - 1.0f) * tierGap;
+            float tierCenterY = cy + (ps.tier - 2.0f) * tierGap;
 
             ps.screenX = cx + sinT * rx;
             ps.screenY = tierCenterY + cosT * ry;
@@ -496,7 +518,7 @@ public class RoundPosterWellView extends View {
             // Compute 3D Camera rotation so side cards curve along the cylinder perimeter
             camera3d.save();
             camera3d.setLocation(0f, 0f, -18f);
-            camera3d.rotateX(-10f);
+            camera3d.rotateX(-10f - tiltOffset);
             camera3d.rotateY((float) -Math.toDegrees(Math.atan2(sinT, cosT)) * 0.62f);
             camera3d.getMatrix(ps.matrix);
             camera3d.restore();
@@ -504,8 +526,8 @@ public class RoundPosterWellView extends View {
             ps.matrix.preScale(ps.scale, ps.scale);
             ps.matrix.postTranslate(ps.screenX, ps.screenY);
 
-            // Prefer mid-tier front-most card as the focused spotlight
-            float midBonus = ps.tier == 1 ? 0.35f : 0f;
+            // Prefer middle tier front-most card as the focused spotlight
+            float midBonus = ps.tier == 2 ? 0.35f : 0f;
             float score = cosT + midBonus;
             if (score > bestFrontScore) {
                 bestFrontScore = score;
@@ -515,9 +537,9 @@ public class RoundPosterWellView extends View {
 
         Collections.sort(sortedPanels, depthComparator);
 
-        // 4. Draw metallic orbital ring rails behind the front hemisphere
+        // 4. Draw metallic orbital ring rails uniting all 5 tiers
         for (int tier = 0; tier < TIERS; tier++) {
-            float ty = cy + (tier - 1.0f) * tierGap;
+            float ty = cy + (tier - 2.0f) * tierGap;
             ovalRect.set(cx - rx * 1.01f, ty - ry * 1.02f, cx + rx * 1.01f, ty + ry * 1.02f);
             canvas.drawOval(ovalRect, railPaint);
         }

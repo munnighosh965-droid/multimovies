@@ -5,13 +5,13 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.view.ViewTreeObserver;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -34,11 +34,11 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 /**
- * Native Explore browser combining a website-inspired 3D Rotunda Round Poster Well
- * with deep multi-page, dual-source catalog browsing so every available movie is reachable.
+ * Fullscreen 3D Rotunda Round Poster Explore experience spanning both MultiMovies and MovieNation
+ * with multi-page loading and tap-to-open posters.
  */
 public class ExploreTabView extends FrameLayout
-        implements LibraryStore.OnLibraryChangedListener, LibraryStore.OnSourceChangedListener {
+        implements LibraryStore.OnSourceChangedListener {
 
     private static final int SCOPE_ALL = 0;
     private static final int SCOPE_MULTIMOVIES = 1;
@@ -103,53 +103,84 @@ public class ExploreTabView extends FrameLayout
     private boolean mmHasNext = true;
     private boolean mnHasNext = true;
     private boolean isLoading = false;
-    private boolean showRotunda = true;
     private int loadToken = 0;
 
     private final List<TitleItem> loadedItems = new ArrayList<TitleItem>();
     private final Set<String> seenKeys = new HashSet<String>();
 
+    private RoundPosterWellView rotundaView;
     private LinearLayout chipsRow;
     private TextView headingTv;
     private TextView pillAll;
     private TextView pillMm;
     private TextView pillMn;
     private TextView sortBtn;
-    private TextView rotundaToggleBtn;
 
-    private LinearLayout rotundaSection;
-    private RoundPosterWellView rotundaView;
     private TextView rotundaCountTv;
     private TextView prevRingBtn;
     private TextView nextRingBtn;
-
-    private LinearLayout gridContainer;
     private TextView loadMoreBtn;
+    private ScrollView collectionsScroll;
+    private LinearLayout collectionsContainer;
     private ProgressBar progressBar;
-    private ScrollView scrollView;
 
     public ExploreTabView(Context context, LibraryStore store) {
         super(context);
         this.store = store;
         buildUi();
-        store.addListener(this);
         store.addSourceListener(this);
         loadCategory(CATEGORIES[0], true);
     }
 
     private void buildUi() {
         final Context ctx = getContext();
-        setBackgroundColor(GlassStyle.COLOR_BG);
+        setBackgroundColor(0xFF05070C);
 
-        LinearLayout outer = new LinearLayout(ctx);
-        outer.setOrientation(LinearLayout.VERTICAL);
-        outer.setPadding(0, GlassStyle.statusBarHeight(ctx) + GlassStyle.dp(ctx, 10), 0, 0);
+        // Fullscreen edge-to-edge 3D Round Poster Well
+        rotundaView = new RoundPosterWellView(ctx);
+        int topInset = GlassStyle.statusBarHeight(ctx) + GlassStyle.dp(ctx, 166);
+        int bottomInset = GlassStyle.dp(ctx, 88);
+        rotundaView.setSafeInsets(topInset, bottomInset);
+        rotundaView.setOnPosterListener(new RoundPosterWellView.OnPosterListener() {
+            @Override
+            public void onPosterSelected(TitleItem item) {
+                CardViews.openDetail(ctx, item);
+            }
 
-        // Top Title + View Mode + Sort
+            @Override
+            public void onFocusedChanged(TitleItem item, int indexInCatalog, int ringPage, int totalRingPages) {
+                updateHudCounts(ringPage, totalRingPages);
+            }
+        });
+        addView(rotundaView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Collections overlay (used only when Collections chip is tapped)
+        collectionsScroll = new ScrollView(ctx);
+        collectionsScroll.setVerticalScrollBarEnabled(false);
+        collectionsScroll.setBackgroundColor(0xEB05070C);
+        collectionsScroll.setVisibility(View.GONE);
+        collectionsContainer = new LinearLayout(ctx);
+        collectionsContainer.setOrientation(LinearLayout.VERTICAL);
+        collectionsContainer.setPadding(GlassStyle.dp(ctx, 16), topInset + GlassStyle.dp(ctx, 6),
+                GlassStyle.dp(ctx, 16), GlassStyle.dp(ctx, 110));
+        collectionsScroll.addView(collectionsContainer);
+        addView(collectionsScroll, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Floating translucent top controls overlay over the fullscreen Round Poster Well
+        LinearLayout topOverlay = new LinearLayout(ctx);
+        topOverlay.setOrientation(LinearLayout.VERTICAL);
+        GradientDrawable topScrim = new GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{0xEE05070C, 0xCC05070C, 0x8005070C, 0x0005070C});
+        topOverlay.setBackground(topScrim);
+        topOverlay.setPadding(0, GlassStyle.statusBarHeight(ctx) + GlassStyle.dp(ctx, 8), 0, GlassStyle.dp(ctx, 14));
+
         LinearLayout titleRow = new LinearLayout(ctx);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
-        titleRow.setPadding(GlassStyle.dp(ctx, 16), GlassStyle.dp(ctx, 4),
+        titleRow.setPadding(GlassStyle.dp(ctx, 16), GlassStyle.dp(ctx, 2),
                 GlassStyle.dp(ctx, 16), GlassStyle.dp(ctx, 8));
 
         headingTv = new TextView(ctx);
@@ -162,25 +193,27 @@ public class ExploreTabView extends FrameLayout
         titleRow.addView(headingTv, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        rotundaToggleBtn = new TextView(ctx);
-        rotundaToggleBtn.setText("◐ 3D Ring");
-        rotundaToggleBtn.setTextColor(Color.WHITE);
-        rotundaToggleBtn.setTextSize(11.5f);
-        rotundaToggleBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        rotundaToggleBtn.setPadding(GlassStyle.dp(ctx, 11), GlassStyle.dp(ctx, 6),
+        loadMoreBtn = new TextView(ctx);
+        loadMoreBtn.setText("+ More");
+        loadMoreBtn.setTextColor(Color.WHITE);
+        loadMoreBtn.setTextSize(11.5f);
+        loadMoreBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        loadMoreBtn.setPadding(GlassStyle.dp(ctx, 11), GlassStyle.dp(ctx, 6),
                 GlassStyle.dp(ctx, 11), GlassStyle.dp(ctx, 6));
-        rotundaToggleBtn.setBackground(GlassStyle.tintedAccentButton(ctx, 14));
-        rotundaToggleBtn.setOnClickListener(new OnClickListener() {
+        loadMoreBtn.setBackground(GlassStyle.glassPanel(ctx, 14, 0x30FFFFFF, 0x44FFFFFF));
+        loadMoreBtn.setVisibility(View.GONE);
+        loadMoreBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                showRotunda = !showRotunda;
-                refreshRotundaVisibility();
+                if (!isLoading && hasMorePages()) {
+                    fetchNextBatch(false, 2);
+                }
             }
         });
-        LinearLayout.LayoutParams rtLp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams lmLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rtLp.rightMargin = GlassStyle.dp(ctx, 8);
-        titleRow.addView(rotundaToggleBtn, rtLp);
+        lmLp.rightMargin = GlassStyle.dp(ctx, 8);
+        titleRow.addView(loadMoreBtn, lmLp);
 
         sortBtn = new TextView(ctx);
         sortBtn.setText("Sort: Latest ▾");
@@ -189,7 +222,7 @@ public class ExploreTabView extends FrameLayout
         sortBtn.setTypeface(Typeface.DEFAULT_BOLD);
         sortBtn.setPadding(GlassStyle.dp(ctx, 11), GlassStyle.dp(ctx, 6),
                 GlassStyle.dp(ctx, 11), GlassStyle.dp(ctx, 6));
-        sortBtn.setBackground(GlassStyle.glassPanel(ctx, 14, 0x22FFFFFF, 0x36FFFFFF));
+        sortBtn.setBackground(GlassStyle.glassPanel(ctx, 14, 0x26FFFFFF, 0x3CFFFFFF));
         sortBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -197,9 +230,9 @@ public class ExploreTabView extends FrameLayout
             }
         });
         titleRow.addView(sortBtn);
-        outer.addView(titleRow);
+        topOverlay.addView(titleRow);
 
-        // Source Scope Pills (All Sources / MultiMovies / MovieNation)
+        // Source Scope Pills
         LinearLayout scopeRow = new LinearLayout(ctx);
         scopeRow.setOrientation(LinearLayout.HORIZONTAL);
         scopeRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -216,7 +249,7 @@ public class ExploreTabView extends FrameLayout
         scopeRow.addView(pillMm, new LinearLayout.LayoutParams(scLp));
         scopeRow.addView(pillMn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        outer.addView(scopeRow);
+        topOverlay.addView(scopeRow);
         refreshScopePills();
 
         // Category Chips Row
@@ -224,115 +257,15 @@ public class ExploreTabView extends FrameLayout
         chipScroll.setHorizontalScrollBarEnabled(false);
         chipsRow = new LinearLayout(ctx);
         chipsRow.setOrientation(LinearLayout.HORIZONTAL);
-        chipsRow.setPadding(GlassStyle.dp(ctx, 16), 0, GlassStyle.dp(ctx, 16), GlassStyle.dp(ctx, 10));
+        chipsRow.setPadding(GlassStyle.dp(ctx, 16), 0, GlassStyle.dp(ctx, 16), GlassStyle.dp(ctx, 8));
         chipScroll.addView(chipsRow);
-        outer.addView(chipScroll);
+        topOverlay.addView(chipScroll);
 
-        // Scrollable Content: Website-Inspired 3D Rotunda Round Poster Well + Complete Catalog Grid
-        scrollView = new ScrollView(ctx);
-        scrollView.setVerticalScrollBarEnabled(false);
-
-        LinearLayout inner = new LinearLayout(ctx);
-        inner.setOrientation(LinearLayout.VERTICAL);
-        inner.setPadding(GlassStyle.dp(ctx, 14), 0, GlassStyle.dp(ctx, 14), GlassStyle.dp(ctx, 112));
-
-        rotundaSection = buildRotundaSection(ctx);
-        LinearLayout.LayoutParams rsLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rsLp.bottomMargin = GlassStyle.dp(ctx, 16);
-        inner.addView(rotundaSection, rsLp);
-
-        gridContainer = new LinearLayout(ctx);
-        gridContainer.setOrientation(LinearLayout.VERTICAL);
-        inner.addView(gridContainer);
-
-        loadMoreBtn = new TextView(ctx);
-        loadMoreBtn.setText("Load More Movies");
-        loadMoreBtn.setTextColor(Color.WHITE);
-        loadMoreBtn.setTextSize(13.5f);
-        loadMoreBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        loadMoreBtn.setGravity(Gravity.CENTER);
-        loadMoreBtn.setPadding(GlassStyle.dp(ctx, 20), GlassStyle.dp(ctx, 12),
-                GlassStyle.dp(ctx, 20), GlassStyle.dp(ctx, 12));
-        loadMoreBtn.setBackground(GlassStyle.glassPanel(ctx, 20, 0x28FFFFFF, 0x44FFFFFF));
-        loadMoreBtn.setVisibility(View.GONE);
-        LinearLayout.LayoutParams lmLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lmLp.topMargin = GlassStyle.dp(ctx, 14);
-        loadMoreBtn.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (!isLoading && hasMorePages()) {
-                    fetchNextBatch(false);
-                }
-            }
-        });
-        inner.addView(loadMoreBtn, lmLp);
-
-        scrollView.addView(inner);
-        scrollView.getViewTreeObserver().addOnScrollChangedListener(new ViewTreeObserver.OnScrollChangedListener() {
-            @Override
-            public void onScrollChanged() {
-                if (isLoading || !hasMorePages() || "/collections".equals(currentPath)) {
-                    return;
-                }
-                View child = scrollView.getChildAt(0);
-                if (child != null) {
-                    int diff = child.getBottom() - (scrollView.getHeight() + scrollView.getScrollY());
-                    if (diff < GlassStyle.dp(ctx, 720)) {
-                        fetchNextBatch(false);
-                    }
-                }
-            }
-        });
-
-        outer.addView(scrollView, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        addView(outer, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-
-        progressBar = new ProgressBar(ctx);
-        progressBar.setVisibility(View.GONE);
-        addView(progressBar, new FrameLayout.LayoutParams(
-                GlassStyle.dp(ctx, 36), GlassStyle.dp(ctx, 36), Gravity.CENTER));
-
-        renderCategoryChips();
-    }
-
-    private LinearLayout buildRotundaSection(final Context ctx) {
-        LinearLayout section = new LinearLayout(ctx);
-        section.setOrientation(LinearLayout.VERTICAL);
-
-        FrameLayout frame = new FrameLayout(ctx);
-        frame.setBackground(GlassStyle.glassPanel(ctx, 22, 0xFF06080E, 0x38FFFFFF));
-        GlassStyle.clipRounded(frame, 22);
-
-        int wellHeight = Math.min(
-                (int) (getResources().getDisplayMetrics().heightPixels * 0.44f),
-                GlassStyle.dp(ctx, 368));
-        wellHeight = Math.max(GlassStyle.dp(ctx, 290), wellHeight);
-
-        rotundaView = new RoundPosterWellView(ctx);
-        rotundaView.setOnPosterListener(new RoundPosterWellView.OnPosterListener() {
-            @Override
-            public void onPosterSelected(TitleItem item) {
-                CardViews.openDetail(ctx, item);
-            }
-
-            @Override
-            public void onFocusedChanged(TitleItem item, int indexInCatalog, int ringPage, int totalRingPages) {
-                updateSpotlightUi(item, indexInCatalog, ringPage, totalRingPages);
-            }
-        });
-        frame.addView(rotundaView, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, wellHeight));
-
-        // Top floating HUD inside Round Poster Well
-        LinearLayout topHud = new LinearLayout(ctx);
-        topHud.setOrientation(LinearLayout.HORIZONTAL);
-        topHud.setGravity(Gravity.CENTER_VERTICAL);
-        topHud.setPadding(GlassStyle.dp(ctx, 12), GlassStyle.dp(ctx, 10),
-                GlassStyle.dp(ctx, 12), GlassStyle.dp(ctx, 6));
+        // Ring HUD Row
+        LinearLayout hudRow = new LinearLayout(ctx);
+        hudRow.setOrientation(LinearLayout.HORIZONTAL);
+        hudRow.setGravity(Gravity.CENTER_VERTICAL);
+        hudRow.setPadding(GlassStyle.dp(ctx, 16), 0, GlassStyle.dp(ctx, 16), 0);
 
         rotundaCountTv = new TextView(ctx);
         rotundaCountTv.setText("ROUND WALL · LOADING…");
@@ -343,20 +276,20 @@ public class ExploreTabView extends FrameLayout
         rotundaCountTv.setPadding(GlassStyle.dp(ctx, 10), GlassStyle.dp(ctx, 5),
                 GlassStyle.dp(ctx, 10), GlassStyle.dp(ctx, 5));
         rotundaCountTv.setBackground(GlassStyle.glassPanel(ctx, 12, 0xAA0C101A, 0x38FFFFFF));
-        topHud.addView(rotundaCountTv, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        hudRow.addView(rotundaCountTv);
 
         View hudSpacer = new View(ctx);
-        topHud.addView(hudSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
+        hudRow.addView(hudSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
         prevRingBtn = new TextView(ctx);
         prevRingBtn.setText("‹ Ring");
         prevRingBtn.setTextColor(Color.WHITE);
         prevRingBtn.setTextSize(11);
         prevRingBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        prevRingBtn.setPadding(GlassStyle.dp(ctx, 9), GlassStyle.dp(ctx, 5),
-                GlassStyle.dp(ctx, 9), GlassStyle.dp(ctx, 5));
+        prevRingBtn.setPadding(GlassStyle.dp(ctx, 10), GlassStyle.dp(ctx, 5),
+                GlassStyle.dp(ctx, 10), GlassStyle.dp(ctx, 5));
         prevRingBtn.setBackground(GlassStyle.glassPanel(ctx, 12, 0xAA0C101A, 0x38FFFFFF));
+        prevRingBtn.setVisibility(View.GONE);
         prevRingBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -366,39 +299,45 @@ public class ExploreTabView extends FrameLayout
         LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         prLp.rightMargin = GlassStyle.dp(ctx, 6);
-        topHud.addView(prevRingBtn, prLp);
+        hudRow.addView(prevRingBtn, prLp);
 
         nextRingBtn = new TextView(ctx);
         nextRingBtn.setText("Ring ›");
         nextRingBtn.setTextColor(Color.WHITE);
         nextRingBtn.setTextSize(11);
         nextRingBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        nextRingBtn.setPadding(GlassStyle.dp(ctx, 9), GlassStyle.dp(ctx, 5),
-                GlassStyle.dp(ctx, 9), GlassStyle.dp(ctx, 5));
+        nextRingBtn.setPadding(GlassStyle.dp(ctx, 10), GlassStyle.dp(ctx, 5),
+                GlassStyle.dp(ctx, 10), GlassStyle.dp(ctx, 5));
         nextRingBtn.setBackground(GlassStyle.glassPanel(ctx, 12, 0xAA0C101A, 0x38FFFFFF));
+        nextRingBtn.setVisibility(View.GONE);
         nextRingBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
                 rotundaView.nextRingPage();
                 if (!isLoading && hasMorePages() && rotundaView.getRingPage() >= rotundaView.getTotalRingPages() - 1) {
-                    fetchNextBatch(false);
+                    fetchNextBatch(false, 2);
                 }
             }
         });
-        topHud.addView(nextRingBtn);
+        hudRow.addView(nextRingBtn);
+        topOverlay.addView(hudRow);
 
-        frame.addView(topHud, new FrameLayout.LayoutParams(
+        addView(topOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
-        section.addView(frame);
-        return section;
+        progressBar = new ProgressBar(ctx);
+        progressBar.setVisibility(View.GONE);
+        addView(progressBar, new FrameLayout.LayoutParams(
+                GlassStyle.dp(ctx, 36), GlassStyle.dp(ctx, 36), Gravity.CENTER));
+
+        renderCategoryChips();
     }
 
-    private void updateSpotlightUi(TitleItem item, int idx, int ringPage, int totalRingPages) {
+    private void updateHudCounts(int ringPage, int totalRingPages) {
         int total = loadedItems.size();
         if (rotundaCountTv != null) {
             if (total == 0) {
-                rotundaCountTv.setText("ROUND WALL · EMPTY");
+                rotundaCountTv.setText(isLoading ? "ROUND WALL · LOADING…" : "ROUND WALL · EMPTY");
             } else if (totalRingPages > 1) {
                 rotundaCountTv.setText("RING " + (ringPage + 1) + "/" + totalRingPages + " · " + total + " TITLES");
             } else {
@@ -408,16 +347,6 @@ public class ExploreTabView extends FrameLayout
         boolean multiRing = totalRingPages > 1;
         if (prevRingBtn != null) prevRingBtn.setVisibility(multiRing ? View.VISIBLE : View.GONE);
         if (nextRingBtn != null) nextRingBtn.setVisibility(multiRing ? View.VISIBLE : View.GONE);
-    }
-
-    private void refreshRotundaVisibility() {
-        boolean visible = showRotunda && !"/collections".equals(currentPath);
-        rotundaSection.setVisibility(visible ? View.VISIBLE : View.GONE);
-        Context ctx = getContext();
-        rotundaToggleBtn.setBackground(showRotunda
-                ? GlassStyle.tintedAccentButton(ctx, 14)
-                : GlassStyle.glassPanel(ctx, 14, 0x22FFFFFF, 0x36FFFFFF));
-        rotundaToggleBtn.setText(showRotunda ? "◐ 3D Ring" : "⊞ Grid Only");
     }
 
     private TextView makeScopePill(Context ctx, String label, final int scope) {
@@ -457,7 +386,7 @@ public class ExploreTabView extends FrameLayout
         if (tv == null) return;
         tv.setBackground(active
                 ? GlassStyle.tintedAccentButton(ctx, 15)
-                : GlassStyle.glassPanel(ctx, 15, 0x22FFFFFF, 0x33FFFFFF));
+                : GlassStyle.glassPanel(ctx, 15, 0x26FFFFFF, 0x3AFFFFFF));
         tv.setTextColor(active ? Color.WHITE : GlassStyle.COLOR_TEXT_SECONDARY);
     }
 
@@ -516,20 +445,22 @@ public class ExploreTabView extends FrameLayout
             mnHasNext = exploreScope != SCOPE_MULTIMOVIES && activeMnPath != null;
             loadedItems.clear();
             seenKeys.clear();
-            gridContainer.removeAllViews();
             rotundaView.setItems(loadedItems, true);
-            updateSpotlightUi(null, -1, 0, 1);
-            scrollView.scrollTo(0, 0);
         }
 
         headingTv.setText(currentLabel);
         renderCategoryChips();
-        refreshRotundaVisibility();
 
-        if (exploreScope != SCOPE_MOVIENATION && "/collections".equals(activeMmPath)) {
+        boolean isCollections = exploreScope != SCOPE_MOVIENATION && "/collections".equals(activeMmPath);
+        collectionsScroll.setVisibility(isCollections ? View.VISIBLE : View.GONE);
+        rotundaView.setVisibility(isCollections ? View.GONE : View.VISIBLE);
+
+        if (isCollections) {
             sortBtn.setVisibility(View.GONE);
-            rotundaSection.setVisibility(View.GONE);
             loadMoreBtn.setVisibility(View.GONE);
+            rotundaCountTv.setText("COLLECTIONS");
+            prevRingBtn.setVisibility(View.GONE);
+            nextRingBtn.setVisibility(View.GONE);
             isLoading = true;
             progressBar.setVisibility(View.VISIBLE);
             loadCollections();
@@ -541,18 +472,15 @@ public class ExploreTabView extends FrameLayout
                 && !activeMmPath.contains("/episodes");
         sortBtn.setVisibility(supportsSort ? View.VISIBLE : View.GONE);
 
-        fetchNextBatch(reset);
+        updateHudCounts(0, 1);
+        fetchNextBatch(reset, 3);
     }
 
     private boolean hasMorePages() {
         return mmHasNext || mnHasNext;
     }
 
-    /**
-     * Fetches up to 2 pages per active source concurrently in one batch so the 3D Round Poster Well
-     * and the grid below immediately populate with 50-100+ titles instead of just a single small page.
-     */
-    private void fetchNextBatch(final boolean isInitialReset) {
+    private void fetchNextBatch(final boolean isInitialReset, final int pagesPerBatch) {
         if (!hasMorePages()) {
             return;
         }
@@ -561,8 +489,8 @@ public class ExploreTabView extends FrameLayout
         if (isInitialReset) {
             progressBar.setVisibility(View.VISIBLE);
         }
-        loadMoreBtn.setVisibility(loadedItems.isEmpty() ? View.GONE : View.VISIBLE);
-        loadMoreBtn.setText("Loading more movies…");
+        loadMoreBtn.setText("Loading…");
+        loadMoreBtn.setVisibility(View.VISIBLE);
 
         final boolean fetchMm = mmHasNext && exploreScope != SCOPE_MOVIENATION && activeMmPath != null;
         final boolean fetchMn = mnHasNext && exploreScope != SCOPE_MULTIMOVIES && activeMnPath != null;
@@ -576,7 +504,6 @@ public class ExploreTabView extends FrameLayout
         }
         final String mmPathFinal = mmReqBase;
         final String mnPathFinal = activeMnPath;
-        final int pagesPerBatch = 2;
 
         executor.execute(new Runnable() {
             @Override
@@ -684,8 +611,7 @@ public class ExploreTabView extends FrameLayout
 
                         appendInterleavedUnique(mmBatch, mnBatch);
                         rotundaView.setItems(loadedItems, false);
-                        updateSpotlightUi(null, -1, rotundaView.getRingPage(), rotundaView.getTotalRingPages());
-                        renderPosterGrid();
+                        updateHudCounts(rotundaView.getRingPage(), rotundaView.getTotalRingPages());
                         refreshLoadMoreButton();
                     }
                 });
@@ -720,10 +646,9 @@ public class ExploreTabView extends FrameLayout
     private void refreshLoadMoreButton() {
         if (hasMorePages()) {
             loadMoreBtn.setVisibility(View.VISIBLE);
-            loadMoreBtn.setText("Load More Movies (" + loadedItems.size() + " Loaded)");
+            loadMoreBtn.setText("+ Load More");
         } else {
-            loadMoreBtn.setVisibility(loadedItems.isEmpty() ? View.GONE : View.VISIBLE);
-            loadMoreBtn.setText("Showing All " + loadedItems.size() + " Loaded Titles");
+            loadMoreBtn.setVisibility(View.GONE);
         }
     }
 
@@ -742,7 +667,6 @@ public class ExploreTabView extends FrameLayout
                             progressBar.setVisibility(View.GONE);
                             mmHasNext = false;
                             mnHasNext = false;
-                            loadMoreBtn.setVisibility(View.GONE);
                             renderCollectionCards(cols);
                         }
                     });
@@ -771,13 +695,13 @@ public class ExploreTabView extends FrameLayout
             TextView tv = new TextView(ctx);
             tv.setText(c.label);
             tv.setTextColor(Color.WHITE);
-            tv.setTextSize(12.5f);
+            tv.setTextSize(12);
             tv.setTypeface(Typeface.DEFAULT_BOLD);
-            tv.setPadding(GlassStyle.dp(ctx, 14), GlassStyle.dp(ctx, 7),
-                    GlassStyle.dp(ctx, 14), GlassStyle.dp(ctx, 7));
+            tv.setPadding(GlassStyle.dp(ctx, 13), GlassStyle.dp(ctx, 6),
+                    GlassStyle.dp(ctx, 13), GlassStyle.dp(ctx, 6));
             tv.setBackground(active
-                    ? GlassStyle.tintedAccentButton(ctx, 16)
-                    : GlassStyle.glassPanel(ctx, 16, 0x20FFFFFF, 0x30FFFFFF));
+                    ? GlassStyle.tintedAccentButton(ctx, 15)
+                    : GlassStyle.glassPanel(ctx, 15, 0x24FFFFFF, 0x38FFFFFF));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.rightMargin = GlassStyle.dp(ctx, 8);
@@ -792,7 +716,7 @@ public class ExploreTabView extends FrameLayout
     }
 
     private void renderCollectionCards(List<HomeFeed.NetworkBadge> cols) {
-        gridContainer.removeAllViews();
+        collectionsContainer.removeAllViews();
         Context ctx = getContext();
         for (final HomeFeed.NetworkBadge col : cols) {
             LinearLayout row = new LinearLayout(ctx);
@@ -827,59 +751,7 @@ public class ExploreTabView extends FrameLayout
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             lp.bottomMargin = GlassStyle.dp(ctx, 10);
-            gridContainer.addView(row, lp);
-        }
-    }
-
-    private void renderPosterGrid() {
-        gridContainer.removeAllViews();
-        Context ctx = getContext();
-        if (loadedItems.isEmpty()) {
-            TextView empty = new TextView(ctx);
-            empty.setText("No titles found in this category.");
-            empty.setTextColor(GlassStyle.COLOR_TEXT_SECONDARY);
-            empty.setTextSize(14);
-            empty.setGravity(Gravity.CENTER);
-            empty.setPadding(0, GlassStyle.dp(ctx, 40), 0, 0);
-            gridContainer.addView(empty);
-            return;
-        }
-
-        boolean showBadge = exploreScope == SCOPE_ALL;
-        int screenW = getResources().getDisplayMetrics().widthPixels;
-        int cols = screenW > GlassStyle.dp(ctx, 640) ? 4 : 3;
-        int gap = GlassStyle.dp(ctx, 10);
-        int sidePad = GlassStyle.dp(ctx, 28);
-        int cardW = Math.max(GlassStyle.dp(ctx, 90), (screenW - sidePad - gap * (cols - 1)) / cols);
-        int cardH = (int) (cardW * 1.48f);
-
-        for (int i = 0; i < loadedItems.size(); i += cols) {
-            LinearLayout row = new LinearLayout(ctx);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            for (int c = 0; c < cols; c++) {
-                int idx = i + c;
-                if (idx < loadedItems.size()) {
-                    LinearLayout card = CardViews.createPosterCard(
-                            ctx, loadedItems.get(idx), cardW, cardH, store, showBadge);
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                            cardW, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    if (c < cols - 1) {
-                        lp.rightMargin = gap;
-                    }
-                    row.addView(card, lp);
-                } else {
-                    View spacer = new View(ctx);
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cardW, 1);
-                    if (c < cols - 1) {
-                        lp.rightMargin = gap;
-                    }
-                    row.addView(spacer, lp);
-                }
-            }
-            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rowLp.bottomMargin = GlassStyle.dp(ctx, 14);
-            gridContainer.addView(row, rowLp);
+            collectionsContainer.addView(row, lp);
         }
     }
 
@@ -901,15 +773,7 @@ public class ExploreTabView extends FrameLayout
     }
 
     @Override
-    public void onLibraryChanged() {
-        if (!"/collections".equals(currentPath) && !loadedItems.isEmpty()) {
-            renderPosterGrid();
-        }
-    }
-
-    @Override
     public void onSourceChanged(String activeSource) {
-        // Explore provides explicit All Sources / MultiMovies / MovieNation scope pills; reload only if following single source.
         if (exploreScope != SCOPE_ALL) {
             exploreScope = store.isMovieNationActive() ? SCOPE_MOVIENATION : SCOPE_MULTIMOVIES;
             refreshScopePills();
@@ -918,7 +782,6 @@ public class ExploreTabView extends FrameLayout
     }
 
     public void destroy() {
-        store.removeListener(this);
         store.removeSourceListener(this);
         handler.removeCallbacksAndMessages(null);
         executor.shutdownNow();
