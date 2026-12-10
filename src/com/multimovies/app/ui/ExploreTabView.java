@@ -108,7 +108,6 @@ public class ExploreTabView extends FrameLayout
 
     private final List<TitleItem> loadedItems = new ArrayList<TitleItem>();
     private final Set<String> seenKeys = new HashSet<String>();
-    private TitleItem focusedRotundaItem;
 
     private LinearLayout chipsRow;
     private TextView headingTv;
@@ -123,9 +122,6 @@ public class ExploreTabView extends FrameLayout
     private TextView rotundaCountTv;
     private TextView prevRingBtn;
     private TextView nextRingBtn;
-    private TextView spotlightTitleTv;
-    private TextView spotlightMetaTv;
-    private TextView spotlightOpenBtn;
 
     private LinearLayout gridContainer;
     private TextView loadMoreBtn;
@@ -325,7 +321,6 @@ public class ExploreTabView extends FrameLayout
 
             @Override
             public void onFocusedChanged(TitleItem item, int indexInCatalog, int ringPage, int totalRingPages) {
-                focusedRotundaItem = item;
                 updateSpotlightUi(item, indexInCatalog, ringPage, totalRingPages);
             }
         });
@@ -395,63 +390,6 @@ public class ExploreTabView extends FrameLayout
         frame.addView(topHud, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP));
 
-        // Bottom Spotlight Caption Strip
-        LinearLayout spotlight = new LinearLayout(ctx);
-        spotlight.setOrientation(LinearLayout.HORIZONTAL);
-        spotlight.setGravity(Gravity.CENTER_VERTICAL);
-        spotlight.setPadding(GlassStyle.dp(ctx, 12), GlassStyle.dp(ctx, 9),
-                GlassStyle.dp(ctx, 12), GlassStyle.dp(ctx, 10));
-        spotlight.setBackground(GlassStyle.glassPanel(ctx, 18, 0xCC0C111B, 0x36FFFFFF));
-
-        LinearLayout infoCol = new LinearLayout(ctx);
-        infoCol.setOrientation(LinearLayout.VERTICAL);
-
-        spotlightTitleTv = new TextView(ctx);
-        spotlightTitleTv.setText("Drag horizontally to spin · Tap poster");
-        spotlightTitleTv.setTextColor(Color.WHITE);
-        spotlightTitleTv.setTextSize(13.5f);
-        spotlightTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
-        spotlightTitleTv.setMaxLines(1);
-        spotlightTitleTv.setEllipsize(TextUtils.TruncateAt.END);
-        infoCol.addView(spotlightTitleTv);
-
-        spotlightMetaTv = new TextView(ctx);
-        spotlightMetaTv.setText("Swipe the round poster ring to inspect titles");
-        spotlightMetaTv.setTextColor(GlassStyle.COLOR_TEXT_SECONDARY);
-        spotlightMetaTv.setTextSize(11);
-        spotlightMetaTv.setMaxLines(1);
-        spotlightMetaTv.setEllipsize(TextUtils.TruncateAt.END);
-        infoCol.addView(spotlightMetaTv);
-
-        spotlight.addView(infoCol, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        spotlightOpenBtn = new TextView(ctx);
-        spotlightOpenBtn.setText("Open ▶");
-        spotlightOpenBtn.setTextColor(Color.WHITE);
-        spotlightOpenBtn.setTextSize(11.5f);
-        spotlightOpenBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        spotlightOpenBtn.setPadding(GlassStyle.dp(ctx, 12), GlassStyle.dp(ctx, 7),
-                GlassStyle.dp(ctx, 12), GlassStyle.dp(ctx, 7));
-        spotlightOpenBtn.setBackground(GlassStyle.tintedAccentButton(ctx, 14));
-        spotlightOpenBtn.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (focusedRotundaItem != null) {
-                    CardViews.openDetail(ctx, focusedRotundaItem);
-                }
-            }
-        });
-        LinearLayout.LayoutParams openLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        openLp.leftMargin = GlassStyle.dp(ctx, 10);
-        spotlight.addView(spotlightOpenBtn, openLp);
-
-        FrameLayout.LayoutParams spLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM);
-        spLp.setMargins(GlassStyle.dp(ctx, 10), 0, GlassStyle.dp(ctx, 10), GlassStyle.dp(ctx, 10));
-        frame.addView(spotlight, spLp);
-
         section.addView(frame);
         return section;
     }
@@ -470,19 +408,6 @@ public class ExploreTabView extends FrameLayout
         boolean multiRing = totalRingPages > 1;
         if (prevRingBtn != null) prevRingBtn.setVisibility(multiRing ? View.VISIBLE : View.GONE);
         if (nextRingBtn != null) nextRingBtn.setVisibility(multiRing ? View.VISIBLE : View.GONE);
-
-        if (item == null) {
-            spotlightTitleTv.setText("No titles in round view");
-            spotlightMetaTv.setText("");
-            spotlightOpenBtn.setVisibility(View.GONE);
-            return;
-        }
-        spotlightOpenBtn.setVisibility(View.VISIBLE);
-        spotlightTitleTv.setText(item.title != null && !item.title.isEmpty() ? item.title : "Untitled");
-        String srcLabel = item.isMovieNation() ? "MovieNation" : "MultiMovies";
-        String sub = item.displaySubtitle();
-        spotlightMetaTv.setText((sub.isEmpty() ? "" : (sub + " · ")) + srcLabel
-                + (idx >= 0 && total > 0 ? (" · #" + (idx + 1)) : ""));
     }
 
     private void refreshRotundaVisibility() {
@@ -591,7 +516,6 @@ public class ExploreTabView extends FrameLayout
             mnHasNext = exploreScope != SCOPE_MULTIMOVIES && activeMnPath != null;
             loadedItems.clear();
             seenKeys.clear();
-            focusedRotundaItem = null;
             gridContainer.removeAllViews();
             rotundaView.setItems(loadedItems, true);
             updateSpotlightUi(null, -1, 0, 1);
@@ -760,7 +684,7 @@ public class ExploreTabView extends FrameLayout
 
                         appendInterleavedUnique(mmBatch, mnBatch);
                         rotundaView.setItems(loadedItems, false);
-                        updateSpotlightUi(focusedRotundaItem, -1, rotundaView.getRingPage(), rotundaView.getTotalRingPages());
+                        updateSpotlightUi(null, -1, rotundaView.getRingPage(), rotundaView.getTotalRingPages());
                         renderPosterGrid();
                         refreshLoadMoreButton();
                     }

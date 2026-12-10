@@ -335,7 +335,7 @@ public class RoundPosterWellView extends View {
                     }
                     return false;
                 }
-                if (Math.abs(dxTotal) > touchSlop * 0.6f) {
+                if (Math.abs(dxTotal) > touchSlop * 1.15f) {
                     isDraggingX = true;
                 }
                 float stepDx = ev.getX() - lastMoveX;
@@ -355,9 +355,9 @@ public class RoundPosterWellView extends View {
                     pr.requestDisallowInterceptTouchEvent(false);
                 }
                 if (!isDraggingX && ev.getActionMasked() == MotionEvent.ACTION_UP
-                        && (SystemClock.uptimeMillis() - downTimeMs) < 380L) {
+                        && (SystemClock.uptimeMillis() - downTimeMs) < 420L) {
                     float dist = (float) Math.hypot(ev.getX() - downX, ev.getY() - downY);
-                    if (dist < touchSlop * 1.4f) {
+                    if (dist < touchSlop * 1.6f) {
                         TitleItem hit = hitTestPanel(ev.getX(), ev.getY());
                         if (hit != null && listener != null) {
                             listener.onPosterSelected(hit);
@@ -372,9 +372,20 @@ public class RoundPosterWellView extends View {
     }
 
     private TitleItem hitTestPanel(float x, float y) {
-        // Test front-most sorted panels first
+        // Test front-most sorted panels using inverse 3D perspective matrix for exact poster hit detection
+        float[] pt = new float[2];
+        float pad = GlassStyle.dp(getContext(), 4);
         for (int i = sortedPanels.size() - 1; i >= 0; i--) {
             PanelSlot ps = sortedPanels.get(i);
+            if (ps.matrix.invert(drawMatrix)) {
+                pt[0] = x;
+                pt[1] = y;
+                drawMatrix.mapPoints(pt);
+                if (pt[0] >= (-ps.halfW - pad) && pt[0] <= (ps.halfW + pad)
+                        && pt[1] >= (-ps.halfH - pad) && pt[1] <= (ps.halfH + pad)) {
+                    return ps.item;
+                }
+            }
             float hw = ps.halfW * ps.scale * 1.05f;
             float hh = ps.halfH * ps.scale * 1.05f;
             if (x >= (ps.screenX - hw) && x <= (ps.screenX + hw)
