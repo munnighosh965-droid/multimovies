@@ -1,4 +1,4 @@
-# MultiMovies Android App (v2.6 Native + Liquid Glass)
+# MultiMovies Android App (v2.7 Native + Liquid Glass)
 
 A native Android movie & series streaming app powered by `https://m1.multimovies.bar` and `https://movienation.bond` (switchable sources + editable MovieNation mirror URL, direct streaming without downloading via BollyDrive R2 & Instant HD players) with an Apple Liquid Glass UI, AGSL refracting bottom navigator, and automatic in-app GitHub Releases updater.
 
@@ -16,7 +16,7 @@ A native Android movie & series streaming app powered by `https://m1.multimovies
 - **In-App Pushed Updates** ([UpdateManager.java](file:///data/user/0/ai.antigem/files/home/projects/multimovies/src/com/multimovies/app/update/UpdateManager.java), [ApkFileProvider.java](file:///data/user/0/ai.antigem/files/home/projects/multimovies/src/com/multimovies/app/update/ApkFileProvider.java), [UpdateDialog.java](file:///data/user/0/ai.antigem/files/home/projects/multimovies/src/com/multimovies/app/ui/UpdateDialog.java)):
   - Checks GitHub Releases (`munnighosh965-droid/multimovies`) on startup and automatically pops up a Liquid Glass update dialog when a newer release APK is pushed, plus manual check/install inside **Library → Updates**.
 - **Ad-Free Fullscreen Player** ([PlayerActivity.java](file:///data/user/0/ai.antigem/files/home/projects/multimovies/src/com/multimovies/app/player/PlayerActivity.java), [AdBlocker.java](file:///data/user/0/ai.antigem/files/home/projects/multimovies/src/com/multimovies/app/player/AdBlocker.java)):
-  - Loads server streams directly inside an isolated, ad-blocked fullscreen embed player with HTML5 custom-view fullscreen support (`onShowCustomView` / `onHideCustomView`), auto-hiding top server/episode bar (revealable by swiping down from the top edge), and ad/popunder blocking (`adsboosters.xyz`, `big-bathroom.com`, etc.).
+  - Loads server streams directly inside an isolated, ad-blocked fullscreen embed player with HTML5 custom-view fullscreen support (`onShowCustomView` / `onHideCustomView`), auto-hiding top server/episode bar (revealable by swiping down from the top edge), HTML pre-sanitization (stripping `HDVBPlayer` VAST `rek`, `_clickEventUrlFo` trackers, `jwplayer` VAST ads, and back-button redirects), off-site popup navigation locking, and host blocking (`adsboosters.xyz`, `agl002.online`, `seenproof.com`, `statsfilm.com`, `manivaemeus.com`, `goodpics.net`, etc.).
 
 ## Build
 
@@ -24,4 +24,4 @@ A native Android movie & series streaming app powered by `https://m1.multimovies
 ./build.sh
 ```
 
-Signed APK output: `MultiMovies.apk` (`com.multimovies.app`, `versionCode 9`, `versionName 2.6`), signed with `release.keystore`.
+Signed APK output: `MultiMovies.apk` (`com.multimovies.app`, `versionCode 10`, `versionName 2.7`), signed with `release.keystore`.

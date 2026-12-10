@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.Intent;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -320,7 +321,19 @@ public class PlayerActivity extends Activity {
             }
         });
 
+        final String ref = (item != null && item.isMovieNation())
+                ? store.getMovieNationBaseUrl() + "/"
+                : HttpClient.BASE_URL + "/";
+        Uri serverUri = server.url != null ? Uri.parse(server.url) : null;
+        final String serverHost = serverUri != null && serverUri.getHost() != null
+                ? serverUri.getHost().toLowerCase(Locale.US) : "";
+
         embedWebView.setWebViewClient(new WebViewClient() {
+            @Override
+            public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                view.evaluateJavascript(AdBlocker.EMBED_CLEAN_JS, null);
+            }
+
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
@@ -329,12 +342,35 @@ public class PlayerActivity extends Activity {
                 }
                 String scheme = uri != null && uri.getScheme() != null
                         ? uri.getScheme().toLowerCase(Locale.US) : "";
-                return !"http".equals(scheme) && !"https".equals(scheme);
+                if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                    return true;
+                }
+                // Block top-level popup/hijack redirects away from the active player host
+                if (request.isForMainFrame() && item != null && item.isMovieNation()
+                        && !isAllowedPlayerNav(uri, serverHost)) {
+                    return true;
+                }
+                return false;
             }
 
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
-                return AdBlocker.isBlocked(request.getUrl()) ? AdBlocker.emptyResponse() : null;
+                Uri uri = request.getUrl();
+                if (AdBlocker.isBlocked(uri)) {
+                    return AdBlocker.emptyResponse();
+                }
+                if (request.isForMainFrame()
+                        && "GET".equalsIgnoreCase(request.getMethod())
+                        && uri != null
+                        && (AdBlocker.shouldSanitizeMainFrame(uri.toString())
+                        || (item != null && item.isMovieNation()))) {
+                    WebResourceResponse sanitized = AdBlocker.sanitizeMainFrameHtml(
+                            uri.toString(), request.getRequestHeaders(), ref);
+                    if (sanitized != null) {
+                        return sanitized;
+                    }
+                }
+                return null;
             }
 
             @Override
@@ -348,15 +384,26 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         Map<String, String> headers = new HashMap<String, String>();
-        String ref = (item != null && item.isMovieNation())
-                ? store.getMovieNationBaseUrl() + "/"
-                : HttpClient.BASE_URL + "/";
         headers.put("Referer", ref);
         embedWebView.loadUrl(server.url, headers);
 
         item.progressKnown = false;
         store.rememberHistory(item, false);
         setHudVisible(true);
+    }
+
+    private static boolean isAllowedPlayerNav(Uri uri, String serverHost) {
+        if (uri == null || uri.getHost() == null) {
+            return false;
+        }
+        String h = uri.getHost().toLowerCase(Locale.US);
+        if (!serverHost.isEmpty() && (h.equals(serverHost) || h.endsWith("." + serverHost))) {
+            return true;
+        }
+        return h.contains("bollydrive.")
+                || h.contains("movienation.")
+                || h.contains("salov447hev.")
+                || h.contains("cloudflarestorage.com");
     }
 
     private void showServerPicker() {
