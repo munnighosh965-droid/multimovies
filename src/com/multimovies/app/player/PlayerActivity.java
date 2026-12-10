@@ -284,7 +284,8 @@ public class PlayerActivity extends Activity {
         s.setDomStorageEnabled(true);
         s.setMediaPlaybackRequiresUserGesture(false);
         s.setJavaScriptCanOpenWindowsAutomatically(false);
-        s.setSupportMultipleWindows(false);
+        // Keep multiple windows enabled so target="_blank" / window.open() always route to onCreateWindow and get killed.
+        s.setSupportMultipleWindows(true);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
         s.setUserAgentString(HttpClient.USER_AGENT);
 
@@ -345,9 +346,8 @@ public class PlayerActivity extends Activity {
                 if (!"http".equals(scheme) && !"https".equals(scheme)) {
                     return true;
                 }
-                // Block top-level popup/hijack redirects away from the active player host
-                if (request.isForMainFrame() && item != null && item.isMovieNation()
-                        && !isAllowedPlayerNav(uri, serverHost)) {
+                // Block top-level popup/hijack redirects away from the active player host across ALL sources.
+                if (request.isForMainFrame() && !isAllowedPlayerNav(uri, serverHost)) {
                     return true;
                 }
                 return false;
@@ -359,12 +359,9 @@ public class PlayerActivity extends Activity {
                 if (AdBlocker.isBlocked(uri)) {
                     return AdBlocker.emptyResponse();
                 }
-                if (request.isForMainFrame()
-                        && "GET".equalsIgnoreCase(request.getMethod())
-                        && uri != null
-                        && (AdBlocker.shouldSanitizeMainFrame(uri.toString())
-                        || (item != null && item.isMovieNation()))) {
-                    WebResourceResponse sanitized = AdBlocker.sanitizeMainFrameHtml(
+                if ("GET".equalsIgnoreCase(request.getMethod())
+                        && AdBlocker.shouldInterceptDocument(uri, request.getRequestHeaders(), request.isForMainFrame())) {
+                    WebResourceResponse sanitized = AdBlocker.interceptAndSanitizeHtml(
                             uri.toString(), request.getRequestHeaders(), ref);
                     if (sanitized != null) {
                         return sanitized;
@@ -396,14 +393,48 @@ public class PlayerActivity extends Activity {
         if (uri == null || uri.getHost() == null) {
             return false;
         }
+        if (AdBlocker.isBlocked(uri)) {
+            return false;
+        }
         String h = uri.getHost().toLowerCase(Locale.US);
-        if (!serverHost.isEmpty() && (h.equals(serverHost) || h.endsWith("." + serverHost))) {
-            return true;
+        if (!serverHost.isEmpty()) {
+            if (h.equals(serverHost) || h.endsWith("." + serverHost)) {
+                return true;
+            }
+            String rootServer = rootDomain(serverHost);
+            if (!rootServer.isEmpty() && rootDomain(h).equals(rootServer)) {
+                return true;
+            }
         }
         return h.contains("bollydrive.")
                 || h.contains("movienation.")
                 || h.contains("salov447hev.")
-                || h.contains("cloudflarestorage.com");
+                || h.contains("cloudflarestorage.com")
+                || h.contains("multimovies.")
+                || h.contains("modiplay.xyz")
+                || h.contains("theneozen.com")
+                || h.contains("hdplay4u.tv")
+                || h.contains("vidrift.net")
+                || h.contains("moviesnexus.fun")
+                || h.contains("vidout.pages.dev")
+                || h.contains("vidbolt.xyz")
+                || h.contains("vsembed.")
+                || h.contains("vidara.to")
+                || h.contains("filesunny-play.com")
+                || h.contains("todayfiles-play.com")
+                || h.contains("bysetayico.com")
+                || h.contains("minochinos.com");
+    }
+
+    private static String rootDomain(String host) {
+        if (host == null || host.isEmpty()) {
+            return "";
+        }
+        String[] parts = host.split("\\.");
+        if (parts.length < 2) {
+            return host;
+        }
+        return parts[parts.length - 2] + "." + parts[parts.length - 1];
     }
 
     private void showServerPicker() {
