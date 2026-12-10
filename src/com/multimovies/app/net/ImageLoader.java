@@ -22,6 +22,10 @@ import java.util.concurrent.Executors;
 /** Two-tier memory + disk bitmap loader with downsampling and view-tag safety. */
 public class ImageLoader {
 
+    public interface BitmapCallback {
+        void onBitmap(String url, Bitmap bitmap);
+    }
+
     private static volatile ImageLoader instance;
 
     private final LruCache<String, Bitmap> memoryCache;
@@ -87,6 +91,43 @@ public class ImageLoader {
                             target.setAlpha(0f);
                             target.setImageBitmap(bmp);
                             target.animate().alpha(1f).setDuration(150).start();
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    public Bitmap getCachedBitmap(String url, int maxWidthPx) {
+        if (url == null || url.isEmpty()) {
+            return null;
+        }
+        Bitmap mem = memoryCache.get(url + "#" + maxWidthPx);
+        return (mem != null && !mem.isRecycled()) ? mem : null;
+    }
+
+    public void loadBitmap(final String url, final int maxWidthPx, final BitmapCallback callback) {
+        if (url == null || url.isEmpty() || callback == null) {
+            return;
+        }
+        final String key = url + "#" + maxWidthPx;
+        Bitmap mem = memoryCache.get(key);
+        if (mem != null && !mem.isRecycled()) {
+            callback.onBitmap(url, mem);
+            return;
+        }
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                final Bitmap bmp = fetchOrReadDisk(url, maxWidthPx);
+                if (bmp != null) {
+                    memoryCache.put(key, bmp);
+                }
+                mainHandler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (bmp != null && !bmp.isRecycled()) {
+                            callback.onBitmap(url, bmp);
                         }
                     }
                 });
