@@ -57,6 +57,11 @@ public class TitleItem implements Serializable, Cloneable {
         return isHdPlay4u() ? "HDPlay4u" : isMovieNation() ? "MovieNation" : "MultiMovies";
     }
 
+    public String catalogSourceLabel() {
+        return sourceOptions != null && sourceOptions.size() > 1
+                ? "Best · " + sourceName() : sourceName();
+    }
+
     public boolean isSeries() {
         return "tv".equalsIgnoreCase(type) || (url != null && url.contains("/series/"));
     }

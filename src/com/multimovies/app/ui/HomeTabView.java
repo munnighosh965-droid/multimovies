@@ -460,7 +460,7 @@ public class HomeTabView extends FrameLayout
         heroIndex = index;
         TitleItem item = heroSlides.get(index);
         ImageLoader.get(getContext()).load(item.backdrop, heroBackdrop, 960);
-        heroKicker.setText("Multimovie");
+        heroKicker.setText(item.catalogSourceLabel());
         heroTitle.setText(item.title);
 
         StringBuilder meta = new StringBuilder();

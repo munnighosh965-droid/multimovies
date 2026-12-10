@@ -82,7 +82,7 @@ public final class CardViews {
             TextView srcBadge = new TextView(ctx);
             boolean isMn = item.isMovieNation();
             boolean isHdp = item.isHdPlay4u();
-            srcBadge.setText("Multimovie");
+            srcBadge.setText(item.catalogSourceLabel());
             srcBadge.setTextColor(Color.WHITE);
             srcBadge.setTextSize(9.5f);
             srcBadge.setTypeface(Typeface.DEFAULT_BOLD);
