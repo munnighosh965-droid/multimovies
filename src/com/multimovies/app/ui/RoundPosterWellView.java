@@ -341,7 +341,7 @@ public class RoundPosterWellView extends View {
                 float stepDx = ev.getX() - lastMoveX;
                 lastMoveX = ev.getX();
                 float w = Math.max(1f, getWidth());
-                float dAngle = -(stepDx / w) * 3.1f;
+                float dAngle = (stepDx / w) * 3.1f;
                 spinAngle += dAngle;
                 spinVel = dAngle * 0.72f;
                 invalidate();
