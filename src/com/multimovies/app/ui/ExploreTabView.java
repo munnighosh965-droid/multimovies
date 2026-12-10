@@ -14,8 +14,11 @@ import com.multimovies.app.model.CatalogPage;
 import com.multimovies.app.model.TitleItem;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
@@ -23,13 +26,27 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
 /**
- * Pure fullscreen edge-to-edge Round Poster Explore screen with zero text overlay,
- * auto-streaming new MultiMovies and MovieNation pages on swipe/slide.
+ * Pure fullscreen edge-to-edge Round Poster Explore screen merging both MultiMovies
+ * and MovieNation posters 1:1, with zero text overlay and auto-streaming on swipe/slide.
  */
 public class ExploreTabView extends FrameLayout implements LibraryStore.OnSourceChangedListener {
 
+    private static final String[][] DUAL_PATHS = {
+            {"/catalog", "/"},
+            {"/movies", "/hindi-dubbed-movies/"},
+            {"/series", "/web-series/"},
+            {"/genre/bollywood-movies", "/bollywood-movies/"},
+            {"/genre/hollywood", "/hollywood-hindi-movies/"},
+            {"/genre/action", "/action/"},
+            {"/genre/comedy", "/comedy/"},
+            {"/genre/horror", "/horror/"},
+            {"/genre/thriller", "/thriller/"},
+            {"/genre/science-fiction", "/sci-fi/"},
+            {"/genre/animation", "/animation-movies/"}
+    };
+
     private final LibraryStore store;
-    private final ExecutorService executor = Executors.newFixedThreadPool(4);
+    private final ExecutorService executor = Executors.newFixedThreadPool(8);
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private String activeMmPath = "/catalog";
@@ -45,6 +62,7 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
     private int loadToken = 0;
 
     private final Set<String> seenKeys = new HashSet<String>();
+    private final Set<String> seenTitles = new HashSet<String>();
     private RoundPosterWellView rotundaView;
     private ProgressBar progressBar;
 
@@ -83,11 +101,17 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
                 GlassStyle.dp(ctx, 36), GlassStyle.dp(ctx, 36), Gravity.CENTER));
     }
 
-    /** External navigation entrypoint when HomeTabView network/shelf cards open Explore. */
+    /** External navigation entrypoint when HomeTabView network/shelf cards open Explore (keeps both sources merged). */
     public void loadPath(String path, String label, final boolean reset) {
         String p = (path != null && !path.isEmpty() && !"/collections".equals(path)) ? path : "/";
+        for (String[] pair : DUAL_PATHS) {
+            if (p.equals(pair[0]) || p.equals(pair[1])) {
+                loadCategory(pair[0], pair[1], reset);
+                return;
+            }
+        }
         boolean isMnHint = store.isMovieNationActive() || p.endsWith("/");
-        loadCategory(isMnHint ? null : p, isMnHint ? p : null, reset);
+        loadCategory(isMnHint ? "/catalog" : p, isMnHint ? p : "/", reset);
     }
 
     private void loadCategory(String mmPath, String mnPath, final boolean reset) {
@@ -102,6 +126,7 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
             mmHasNext = activeMmPath != null;
             mnHasNext = activeMnPath != null;
             seenKeys.clear();
+            seenTitles.clear();
             rotundaView.clearAll();
         }
         fetchNextBatch(reset, 3);
@@ -261,8 +286,30 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
         if (item == null || item.url == null || item.url.isEmpty()) {
             return false;
         }
+        boolean hasArt = (item.poster != null && !item.poster.isEmpty())
+                || (item.backdrop != null && !item.backdrop.isEmpty());
+        if (!hasArt) {
+            return false;
+        }
         String src = item.source != null ? item.source : "mm";
-        return seenKeys.add(src + ":" + item.url);
+        if (!seenKeys.add(src + ":" + item.url)) {
+            return false;
+        }
+        String titleKey = normalizeMergeTitle(item.title);
+        if (!titleKey.isEmpty() && !seenTitles.add(titleKey)) {
+            return false;
+        }
+        return true;
+    }
+
+    private static String normalizeMergeTitle(String raw) {
+        if (raw == null) {
+            return "";
+        }
+        return raw.toLowerCase(Locale.US)
+                .replaceAll("\\s*·\\s*season\\s+\\d+", "")
+                .replaceAll("[^a-z0-9]+", "")
+                .trim();
     }
 
     @Override
