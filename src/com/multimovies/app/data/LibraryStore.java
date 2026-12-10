@@ -9,6 +9,7 @@ import com.multimovies.app.model.PlaylistItem;
 import com.multimovies.app.model.ServerSource;
 import com.multimovies.app.model.TitleItem;
 import com.multimovies.app.model.UserAccount;
+import com.multimovies.app.net.HdPlay4uApi;
 import com.multimovies.app.net.HttpClient;
 import com.multimovies.app.net.MovieNationApi;
 import com.multimovies.app.net.MultiMoviesApi;
@@ -39,7 +40,9 @@ public class LibraryStore {
 
     public static final String SOURCE_MULTIMOVIES = "mm";
     public static final String SOURCE_MOVIENATION = "movienation";
+    public static final String SOURCE_HDPLAY4U = "hdplay4u";
     public static final String DEFAULT_MOVIENATION_URL = "https://movienation.bond";
+    public static final String DEFAULT_HDPLAY4U_URL = "https://hdplay4u.tv";
 
     private static final String PREFS = "mm_library_v2";
     private static final String KEY_WATCHLIST = "watchlist";
@@ -53,6 +56,7 @@ public class LibraryStore {
     private static final String KEY_SPEED = "playback_speed";
     private static final String KEY_ACTIVE_SOURCE = "active_source";
     private static final String KEY_MOVIENATION_URL = "movienation_base_url";
+    private static final String KEY_HDPLAY4U_URL = "hdplay4u_base_url";
     private static final String KEY_MN_MIRROR_SRC = "mn_mirror_src";
     private static final String KEY_MN_MIRROR_DEST = "mn_mirror_dest";
     private static final String KEY_MN_MIRROR_TS = "mn_mirror_ts";
@@ -63,6 +67,7 @@ public class LibraryStore {
     private final SharedPreferences prefs;
     private final MultiMoviesApi api;
     private final MovieNationApi movieNationApi;
+    private final HdPlay4uApi hdPlay4uApi;
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Set<OnLibraryChangedListener> listeners = new CopyOnWriteArraySet<OnLibraryChangedListener>();
@@ -103,6 +108,12 @@ public class LibraryStore {
             }
         });
         this.movieNationApi.warmupAsync();
+        this.hdPlay4uApi = new HdPlay4uApi(client, new HdPlay4uApi.BaseUrlProvider() {
+            @Override
+            public String getBaseUrl() {
+                return getHdPlay4uBaseUrl();
+            }
+        });
     }
 
     public static LibraryStore get(Context context) {
@@ -124,20 +135,59 @@ public class LibraryStore {
         return movieNationApi;
     }
 
+    public HdPlay4uApi getHdPlay4uApi() {
+        return hdPlay4uApi;
+    }
+
     public String getActiveSource() {
         String raw = prefs.getString(KEY_ACTIVE_SOURCE, SOURCE_MULTIMOVIES);
         if ("hdhub4u".equals(raw)) {
             return SOURCE_MOVIENATION;
         }
-        return SOURCE_MOVIENATION.equals(raw) ? SOURCE_MOVIENATION : SOURCE_MULTIMOVIES;
+        if (SOURCE_MOVIENATION.equals(raw)) {
+            return SOURCE_MOVIENATION;
+        }
+        if (SOURCE_HDPLAY4U.equals(raw)) {
+            return SOURCE_HDPLAY4U;
+        }
+        return SOURCE_MULTIMOVIES;
+    }
+
+    public String getActiveSourceLabel() {
+        String src = getActiveSource();
+        if (SOURCE_MOVIENATION.equals(src)) return "MovieNation";
+        if (SOURCE_HDPLAY4U.equals(src)) return "HDPlay4u";
+        return "MultiMovies";
     }
 
     public boolean isMovieNationActive() {
         return SOURCE_MOVIENATION.equals(getActiveSource());
     }
 
+    public boolean isHdPlay4uActive() {
+        return SOURCE_HDPLAY4U.equals(getActiveSource());
+    }
+
+    public void cycleActiveSource() {
+        String cur = getActiveSource();
+        if (SOURCE_MULTIMOVIES.equals(cur)) {
+            setActiveSource(SOURCE_MOVIENATION);
+        } else if (SOURCE_MOVIENATION.equals(cur)) {
+            setActiveSource(SOURCE_HDPLAY4U);
+        } else {
+            setActiveSource(SOURCE_MULTIMOVIES);
+        }
+    }
+
     public void setActiveSource(final String source) {
-        final String next = SOURCE_MOVIENATION.equals(source) ? SOURCE_MOVIENATION : SOURCE_MULTIMOVIES;
+        final String next;
+        if (SOURCE_MOVIENATION.equals(source)) {
+            next = SOURCE_MOVIENATION;
+        } else if (SOURCE_HDPLAY4U.equals(source)) {
+            next = SOURCE_HDPLAY4U;
+        } else {
+            next = SOURCE_MULTIMOVIES;
+        }
         if (next.equals(getActiveSource())) {
             return;
         }
@@ -150,6 +200,37 @@ public class LibraryStore {
                 }
             }
         });
+    }
+
+    public String getHdPlay4uBaseUrl() {
+        return prefs.getString(KEY_HDPLAY4U_URL, DEFAULT_HDPLAY4U_URL);
+    }
+
+    public void setHdPlay4uBaseUrl(String raw) {
+        String clean = raw != null ? raw.trim() : DEFAULT_HDPLAY4U_URL;
+        if (clean.isEmpty()) {
+            clean = DEFAULT_HDPLAY4U_URL;
+        }
+        if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
+            clean = "https://" + clean;
+        }
+        while (clean.endsWith("/")) {
+            clean = clean.substring(0, clean.length() - 1);
+        }
+        HttpClient.invalidateOriginMapping(getHdPlay4uBaseUrl());
+        HttpClient.invalidateOriginMapping(clean);
+        prefs.edit().putString(KEY_HDPLAY4U_URL, clean).apply();
+        hdPlay4uApi.invalidateCaches();
+        if (isHdPlay4uActive()) {
+            mainHandler.post(new Runnable() {
+                @Override
+                public void run() {
+                    for (OnSourceChangedListener l : sourceListeners) {
+                        l.onSourceChanged(SOURCE_HDPLAY4U);
+                    }
+                }
+            });
+        }
     }
 
     public String getMovieNationBaseUrl() {

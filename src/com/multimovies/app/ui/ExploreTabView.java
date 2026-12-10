@@ -31,33 +31,51 @@ import java.util.concurrent.Future;
  */
 public class ExploreTabView extends FrameLayout implements LibraryStore.OnSourceChangedListener {
 
-    private static final String[][] DUAL_PATHS = {
-            {"/catalog", "/"},
-            {"/movies", "/hindi-dubbed-movies/"},
-            {"/series", "/web-series/"},
-            {"/genre/bollywood-movies", "/bollywood-movies/"},
-            {"/genre/hollywood", "/hollywood-hindi-movies/"},
-            {"/genre/action", "/action/"},
-            {"/genre/comedy", "/comedy/"},
-            {"/genre/horror", "/horror/"},
-            {"/genre/thriller", "/thriller/"},
-            {"/genre/science-fiction", "/sci-fi/"},
-            {"/genre/animation", "/animation-movies/"}
+    private interface SourceFetcher {
+        CatalogPage fetch(int page) throws Exception;
+    }
+
+    private static final class SourceBatch {
+        final List<TitleItem> items = new ArrayList<TitleItem>();
+        boolean hasNext;
+        int nextPage;
+        int totalPages;
+    }
+
+    private static final String[][] TRIPLE_PATHS = {
+            {"/catalog", "/", "/"},
+            {"/movies", "/hindi-dubbed-movies/", "/?type=movie"},
+            {"/series", "/web-series/", "/?type=series"},
+            {"/genre/bollywood-movies", "/bollywood-movies/", "/?industry=bollywood"},
+            {"/genre/hollywood", "/hollywood-hindi-movies/", "/?industry=hollywood"},
+            {"/genre/action", "/action/", "/?type=movie"},
+            {"/genre/comedy", "/comedy/", "/?type=movie"},
+            {"/genre/horror", "/horror/", "/?type=movie"},
+            {"/genre/thriller", "/thriller/", "/?type=movie"},
+            {"/genre/science-fiction", "/sci-fi/", "/?type=movie"},
+            {"/genre/animation", "/animation-movies/", "/?type=movie"},
+            {"/genre/netflix", "/netflix/", "/?tag=netflix"},
+            {"/genre/amazon-prime", "/prime-video/", "/?tag=prime-video"},
+            {"/genre/disney-hotstar", "/jiohotstar/", "/?tag=jiohotstar"}
     };
 
     private final LibraryStore store;
-    private final ExecutorService executor = Executors.newFixedThreadPool(8);
+    private final ExecutorService executor = Executors.newFixedThreadPool(12);
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private String activeMmPath = "/catalog";
     private String activeMnPath = "/";
+    private String activeHdpPath = "/";
 
     private int mmNextPage = 1;
     private int mnNextPage = 1;
+    private int hdpNextPage = 1;
     private int mmTotalPages = 1;
     private int mnTotalPages = 1;
+    private int hdpTotalPages = 1;
     private boolean mmHasNext = true;
     private boolean mnHasNext = true;
+    private boolean hdpHasNext = true;
     private boolean isLoading = false;
     private int loadToken = 0;
 
@@ -71,7 +89,7 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
         this.store = store;
         buildUi();
         store.addSourceListener(this);
-        loadCategory("/catalog", "/", true);
+        loadCategory("/catalog", "/", "/", true);
     }
 
     private void buildUi() {
@@ -101,30 +119,39 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
                 GlassStyle.dp(ctx, 36), GlassStyle.dp(ctx, 36), Gravity.CENTER));
     }
 
-    /** External navigation entrypoint when HomeTabView network/shelf cards open Explore (keeps both sources merged). */
+    /** External navigation entrypoint when HomeTabView network/shelf cards open Explore (keeps all three sources merged). */
     public void loadPath(String path, String label, final boolean reset) {
         String p = (path != null && !path.isEmpty() && !"/collections".equals(path)) ? path : "/";
-        for (String[] pair : DUAL_PATHS) {
-            if (p.equals(pair[0]) || p.equals(pair[1])) {
-                loadCategory(pair[0], pair[1], reset);
+        for (String[] triple : TRIPLE_PATHS) {
+            if (p.equals(triple[0]) || p.equals(triple[1]) || p.equals(triple[2])) {
+                loadCategory(triple[0], triple[1], triple[2], reset);
                 return;
             }
         }
-        boolean isMnHint = store.isMovieNationActive() || p.endsWith("/");
-        loadCategory(isMnHint ? "/catalog" : p, isMnHint ? p : "/", reset);
+        if (store.isHdPlay4uActive() || p.startsWith("/?")) {
+            loadCategory("/catalog", "/", p, reset);
+        } else if (store.isMovieNationActive() || p.endsWith("/")) {
+            loadCategory("/catalog", p, "/", reset);
+        } else {
+            loadCategory(p, "/", "/", reset);
+        }
     }
 
-    private void loadCategory(String mmPath, String mnPath, final boolean reset) {
+    private void loadCategory(String mmPath, String mnPath, String hdpPath, final boolean reset) {
         this.activeMmPath = mmPath;
         this.activeMnPath = mnPath;
+        this.activeHdpPath = hdpPath;
         if (reset) {
             loadToken++;
             mmNextPage = 1;
             mnNextPage = 1;
+            hdpNextPage = 1;
             mmTotalPages = 1;
             mnTotalPages = 1;
+            hdpTotalPages = 1;
             mmHasNext = activeMmPath != null;
             mnHasNext = activeMnPath != null;
+            hdpHasNext = activeHdpPath != null;
             seenKeys.clear();
             seenTitles.clear();
             rotundaView.clearAll();
@@ -133,7 +160,58 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
     }
 
     private boolean hasMorePages() {
-        return mmHasNext || mnHasNext;
+        return mmHasNext || mnHasNext || hdpHasNext;
+    }
+
+    private List<Future<CatalogPage>> submitPageFutures(
+            boolean enabled, int startPage, int totalPages, int pagesPerBatch, final SourceFetcher fetcher) {
+        List<Future<CatalogPage>> futures = new ArrayList<Future<CatalogPage>>();
+        if (!enabled) {
+            return futures;
+        }
+        for (int p = 0; p < pagesPerBatch; p++) {
+            final int pageNum = startPage + p;
+            if (pageNum > 1 && totalPages > 1 && pageNum > totalPages) {
+                break;
+            }
+            futures.add(executor.submit(new Callable<CatalogPage>() {
+                @Override
+                public CatalogPage call() throws Exception {
+                    return fetcher.fetch(pageNum);
+                }
+            }));
+        }
+        return futures;
+    }
+
+    private static SourceBatch collectPageFutures(
+            boolean enabled, List<Future<CatalogPage>> futures, int startPage, int curTotalPages) {
+        SourceBatch batch = new SourceBatch();
+        batch.totalPages = curTotalPages;
+        batch.nextPage = startPage + 1;
+        batch.hasNext = false;
+        if (!enabled) {
+            return batch;
+        }
+        int maxSeen = startPage - 1;
+        for (Future<CatalogPage> f : futures) {
+            try {
+                CatalogPage cp = f.get();
+                if (cp != null && !cp.items.isEmpty()) {
+                    batch.items.addAll(cp.items);
+                    maxSeen = Math.max(maxSeen, cp.currentPage);
+                    batch.totalPages = Math.max(batch.totalPages, cp.totalPages);
+                    batch.hasNext = cp.hasNext;
+                } else {
+                    batch.hasNext = false;
+                    break;
+                }
+            } catch (Exception ignored) {
+                batch.hasNext = false;
+            }
+        }
+        batch.nextPage = Math.max(startPage + 1, maxSeen + 1);
+        return batch;
     }
 
     private void fetchNextBatch(final boolean isInitialReset, final int pagesPerBatch) {
@@ -148,94 +226,45 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
 
         final boolean fetchMm = mmHasNext && activeMmPath != null;
         final boolean fetchMn = mnHasNext && activeMnPath != null;
+        final boolean fetchHdp = hdpHasNext && activeHdpPath != null;
         final int mmStart = mmNextPage;
         final int mnStart = mnNextPage;
+        final int hdpStart = hdpNextPage;
+        final int mmKnownTotal = mmTotalPages;
+        final int mnKnownTotal = mnTotalPages;
+        final int hdpKnownTotal = hdpTotalPages;
         final String mmPathFinal = activeMmPath;
         final String mnPathFinal = activeMnPath;
+        final String hdpPathFinal = activeHdpPath;
 
         executor.execute(new Runnable() {
             @Override
             public void run() {
-                List<Future<CatalogPage>> mmFutures = new ArrayList<Future<CatalogPage>>();
-                List<Future<CatalogPage>> mnFutures = new ArrayList<Future<CatalogPage>>();
-
-                if (fetchMm) {
-                    for (int p = 0; p < pagesPerBatch; p++) {
-                        final int pageNum = mmStart + p;
-                        if (pageNum > 1 && mmTotalPages > 1 && pageNum > mmTotalPages) {
-                            break;
-                        }
-                        mmFutures.add(executor.submit(new Callable<CatalogPage>() {
+                List<Future<CatalogPage>> mmFutures = submitPageFutures(
+                        fetchMm, mmStart, mmKnownTotal, pagesPerBatch, new SourceFetcher() {
                             @Override
-                            public CatalogPage call() throws Exception {
-                                return store.getApi().fetchCatalog(mmPathFinal, pageNum);
+                            public CatalogPage fetch(int page) throws Exception {
+                                return store.getApi().fetchCatalog(mmPathFinal, page);
                             }
-                        }));
-                    }
-                }
-                if (fetchMn) {
-                    for (int p = 0; p < pagesPerBatch; p++) {
-                        final int pageNum = mnStart + p;
-                        if (pageNum > 1 && mnTotalPages > 1 && pageNum > mnTotalPages) {
-                            break;
-                        }
-                        mnFutures.add(executor.submit(new Callable<CatalogPage>() {
+                        });
+                List<Future<CatalogPage>> mnFutures = submitPageFutures(
+                        fetchMn, mnStart, mnKnownTotal, pagesPerBatch, new SourceFetcher() {
                             @Override
-                            public CatalogPage call() throws Exception {
-                                return store.getMovieNationApi().fetchCatalog(mnPathFinal, pageNum);
+                            public CatalogPage fetch(int page) throws Exception {
+                                return store.getMovieNationApi().fetchCatalog(mnPathFinal, page);
                             }
-                        }));
-                    }
-                }
+                        });
+                List<Future<CatalogPage>> hdpFutures = submitPageFutures(
+                        fetchHdp, hdpStart, hdpKnownTotal, pagesPerBatch, new SourceFetcher() {
+                            @Override
+                            public CatalogPage fetch(int page) throws Exception {
+                                return store.getHdPlay4uApi().fetchCatalog(hdpPathFinal, page);
+                            }
+                        });
 
-                final List<TitleItem> mmBatch = new ArrayList<TitleItem>();
-                int mmMaxSeen = mmStart - 1;
-                int mmMaxTotal = mmTotalPages;
-                boolean mmMore = false;
-                for (Future<CatalogPage> f : mmFutures) {
-                    try {
-                        CatalogPage cp = f.get();
-                        if (cp != null && !cp.items.isEmpty()) {
-                            mmBatch.addAll(cp.items);
-                            mmMaxSeen = Math.max(mmMaxSeen, cp.currentPage);
-                            mmMaxTotal = Math.max(mmMaxTotal, cp.totalPages);
-                            mmMore = cp.hasNext;
-                        } else {
-                            mmMore = false;
-                            break;
-                        }
-                    } catch (Exception ignored) {
-                        mmMore = false;
-                    }
-                }
-
-                final List<TitleItem> mnBatch = new ArrayList<TitleItem>();
-                int mnMaxSeen = mnStart - 1;
-                int mnMaxTotal = mnTotalPages;
-                boolean mnMore = false;
-                for (Future<CatalogPage> f : mnFutures) {
-                    try {
-                        CatalogPage cp = f.get();
-                        if (cp != null && !cp.items.isEmpty()) {
-                            mnBatch.addAll(cp.items);
-                            mnMaxSeen = Math.max(mnMaxSeen, cp.currentPage);
-                            mnMaxTotal = Math.max(mnMaxTotal, cp.totalPages);
-                            mnMore = cp.hasNext;
-                        } else {
-                            mnMore = false;
-                            break;
-                        }
-                    } catch (Exception ignored) {
-                        mnMore = false;
-                    }
-                }
-
-                final boolean finalMmMore = fetchMm && mmMore;
-                final boolean finalMnMore = fetchMn && mnMore;
-                final int finalMmNext = Math.max(mmStart + 1, mmMaxSeen + 1);
-                final int finalMnNext = Math.max(mnStart + 1, mnMaxSeen + 1);
-                final int finalMmTotal = mmMaxTotal;
-                final int finalMnTotal = mnMaxTotal;
+                final SourceBatch mmBatch = collectPageFutures(fetchMm, mmFutures, mmStart, mmKnownTotal);
+                final SourceBatch mnBatch = collectPageFutures(fetchMn, mnFutures, mnStart, mnKnownTotal);
+                final SourceBatch hdpBatch = collectPageFutures(fetchHdp, hdpFutures, hdpStart, hdpKnownTotal);
 
                 handler.post(new Runnable() {
                     @Override
@@ -247,17 +276,22 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
                         progressBar.setVisibility(View.GONE);
 
                         if (fetchMm) {
-                            mmHasNext = finalMmMore;
-                            mmNextPage = finalMmNext;
-                            mmTotalPages = finalMmTotal;
+                            mmHasNext = mmBatch.hasNext;
+                            mmNextPage = mmBatch.nextPage;
+                            mmTotalPages = mmBatch.totalPages;
                         }
                         if (fetchMn) {
-                            mnHasNext = finalMnMore;
-                            mnNextPage = finalMnNext;
-                            mnTotalPages = finalMnTotal;
+                            mnHasNext = mnBatch.hasNext;
+                            mnNextPage = mnBatch.nextPage;
+                            mnTotalPages = mnBatch.totalPages;
+                        }
+                        if (fetchHdp) {
+                            hdpHasNext = hdpBatch.hasNext;
+                            hdpNextPage = hdpBatch.nextPage;
+                            hdpTotalPages = hdpBatch.totalPages;
                         }
 
-                        List<TitleItem> added = collectInterleavedUnique(mmBatch, mnBatch);
+                        List<TitleItem> added = collectInterleavedUnique(mmBatch.items, mnBatch.items, hdpBatch.items);
                         rotundaView.appendItems(added);
                     }
                 });
@@ -265,11 +299,13 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
         });
     }
 
-    private List<TitleItem> collectInterleavedUnique(List<TitleItem> mmBatch, List<TitleItem> mnBatch) {
+    private List<TitleItem> collectInterleavedUnique(
+            List<TitleItem> mmBatch, List<TitleItem> mnBatch, List<TitleItem> hdpBatch) {
         List<TitleItem> out = new ArrayList<TitleItem>();
         int ia = 0;
         int ib = 0;
-        while (ia < mmBatch.size() || ib < mnBatch.size()) {
+        int ic = 0;
+        while (ia < mmBatch.size() || ib < mnBatch.size() || ic < hdpBatch.size()) {
             if (ia < mmBatch.size()) {
                 TitleItem a = mmBatch.get(ia++);
                 if (isUniqueAndValid(a)) out.add(a);
@@ -277,6 +313,10 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
             if (ib < mnBatch.size()) {
                 TitleItem b = mnBatch.get(ib++);
                 if (isUniqueAndValid(b)) out.add(b);
+            }
+            if (ic < hdpBatch.size()) {
+                TitleItem c = hdpBatch.get(ic++);
+                if (isUniqueAndValid(c)) out.add(c);
             }
         }
         return out;

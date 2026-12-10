@@ -71,6 +71,10 @@ public class TitleItem implements Serializable {
         return "movienation".equals(source);
     }
 
+    public boolean isHdPlay4u() {
+        return "hdplay4u".equals(source);
+    }
+
     public JSONObject toJson() {
         JSONObject obj = new JSONObject();
         try {

@@ -94,7 +94,8 @@ public final class AdBlocker {
             "manivaemeus.com",
             "goodpics.net",
             "cloudflareinsights.com",
-            "jwpltx.com"
+            "jwpltx.com",
+            "theajack.github.io"
     };
 
     private static final String[] BLOCKED_HOST_TOKENS = {
@@ -116,6 +117,10 @@ public final class AdBlocker {
             "exoclick"
     };
 
+    private static final Pattern P_DISABLE_DEVTOOL_INLINE = Pattern.compile(
+            "(?is)<script[^>]*>(?:(?!</script>).)*?DisableDevtool(?:(?!</script>).)*?</script>");
+    private static final Pattern P_GTAG_INLINE = Pattern.compile(
+            "(?is)<script[^>]*>(?:(?!</script>).)*?(?:googletagmanager\\.com|gtag\\s*\\()(?:(?!</script>).)*?</script>");
     private static final Pattern P_HTML_SCRIPT = Pattern.compile(
             "(?is)<script[^>]+src=[\"'][^\"']*(?:agl002|manivaemeus|seenproof|statsfilm|goodpics|"
                     + "stokedroster|remrevote|adsboosters|big-bathroom|mc\\.yandex|disable-devtool|"
@@ -383,6 +388,8 @@ public final class AdBlocker {
         }
         String out = html;
         out = P_HTML_SCRIPT.matcher(out).replaceAll("");
+        out = P_DISABLE_DEVTOOL_INLINE.matcher(out).replaceAll("");
+        out = P_GTAG_INLINE.matcher(out).replaceAll("");
         out = P_AD_POP_VAR.matcher(out).replaceAll("_adPopunderUrl='';");
         out = P_VH_VAST_VAR.matcher(out).replaceAll("var $2=\"\";");
         out = P_VH_AD_ENABLED.matcher(out).replaceAll("var VH_AD_ENABLED=\"0\";");

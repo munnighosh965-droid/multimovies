@@ -322,9 +322,14 @@ public class PlayerActivity extends Activity {
             }
         });
 
-        final String ref = (item != null && item.isMovieNation())
-                ? store.getMovieNationBaseUrl() + "/"
-                : HttpClient.BASE_URL + "/";
+        final String ref;
+        if (item != null && item.isMovieNation()) {
+            ref = store.getMovieNationBaseUrl() + "/";
+        } else if (item != null && item.isHdPlay4u()) {
+            ref = store.getHdPlay4uBaseUrl() + "/";
+        } else {
+            ref = HttpClient.BASE_URL + "/";
+        }
         Uri serverUri = server.url != null ? Uri.parse(server.url) : null;
         final String serverHost = serverUri != null && serverUri.getHost() != null
                 ? serverUri.getHost().toLowerCase(Locale.US) : "";
@@ -494,9 +499,14 @@ public class PlayerActivity extends Activity {
             @Override
             public void run() {
                 try {
-                    final TitleDetail detail = (item != null && item.isMovieNation())
-                            ? store.getMovieNationApi().fetchDetail(ep.url)
-                            : store.getApi().fetchDetail(ep.url, 0);
+                    final TitleDetail detail;
+                    if (item != null && item.isMovieNation()) {
+                        detail = store.getMovieNationApi().fetchDetail(ep.url);
+                    } else if (item != null && item.isHdPlay4u()) {
+                        detail = store.getHdPlay4uApi().fetchDetail(ep.url, ep.season);
+                    } else {
+                        detail = store.getApi().fetchDetail(ep.url, 0);
+                    }
                     handler.post(new Runnable() {
                         @Override
                         public void run() {

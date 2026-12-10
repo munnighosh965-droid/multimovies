@@ -81,15 +81,16 @@ public final class CardViews {
         if (showSourceBadge) {
             TextView srcBadge = new TextView(ctx);
             boolean isMn = item.isMovieNation();
-            srcBadge.setText(isMn ? "MovieNation" : "MultiMovies");
+            boolean isHdp = item.isHdPlay4u();
+            srcBadge.setText(isMn ? "MovieNation" : (isHdp ? "HDPlay4u" : "MultiMovies"));
             srcBadge.setTextColor(Color.WHITE);
             srcBadge.setTextSize(9.5f);
             srcBadge.setTypeface(Typeface.DEFAULT_BOLD);
             srcBadge.setPadding(GlassStyle.dp(ctx, 7), GlassStyle.dp(ctx, 3),
                     GlassStyle.dp(ctx, 7), GlassStyle.dp(ctx, 3));
             srcBadge.setBackground(GlassStyle.glassPanel(ctx, 9,
-                    isMn ? 0xCC2C1119 : 0xCC0E1C2F,
-                    isMn ? 0x77FB7185 : 0x7738BDF8));
+                    isMn ? 0xCC2C1119 : (isHdp ? 0xCC1E1438 : 0xCC0E1C2F),
+                    isMn ? 0x77FB7185 : (isHdp ? 0x77A78BFA : 0x7738BDF8)));
             FrameLayout.LayoutParams sbLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                     Gravity.BOTTOM | Gravity.START);

@@ -108,8 +108,12 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
             source = srcExtra;
         } else if (previewItem != null && previewItem.isMovieNation()) {
             source = LibraryStore.SOURCE_MOVIENATION;
+        } else if (previewItem != null && previewItem.isHdPlay4u()) {
+            source = LibraryStore.SOURCE_HDPLAY4U;
         } else if (targetUrl != null && targetUrl.contains("movienation")) {
             source = LibraryStore.SOURCE_MOVIENATION;
+        } else if (targetUrl != null && targetUrl.contains("hdplay4u")) {
+            source = LibraryStore.SOURCE_HDPLAY4U;
         } else {
             source = store.getActiveSource();
         }
@@ -490,9 +494,14 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
             @Override
             public void run() {
                 try {
-                    final TitleDetail res = LibraryStore.SOURCE_MOVIENATION.equals(source)
-                            ? store.getMovieNationApi().fetchDetail(targetUrl)
-                            : store.getApi().fetchDetail(targetUrl, seasonOverride);
+                    final TitleDetail res;
+                    if (LibraryStore.SOURCE_MOVIENATION.equals(source)) {
+                        res = store.getMovieNationApi().fetchDetail(targetUrl);
+                    } else if (LibraryStore.SOURCE_HDPLAY4U.equals(source)) {
+                        res = store.getHdPlay4uApi().fetchDetail(targetUrl, seasonOverride);
+                    } else {
+                        res = store.getApi().fetchDetail(targetUrl, seasonOverride);
+                    }
                     handler.post(new Runnable() {
                         @Override
                         public void run() {
@@ -516,11 +525,14 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
 
     private void bindDetail(final TitleDetail d) {
         if (d.item != null) {
-            if (previewItem != null && !previewItem.poster.isEmpty() && d.item.isMovieNation()) {
+            if (previewItem != null && !previewItem.poster.isEmpty()
+                    && (d.item.isMovieNation() || d.item.isHdPlay4u())) {
                 if (d.item.backdrop.isEmpty()) {
                     d.item.backdrop = d.item.poster;
                 }
-                d.item.poster = previewItem.poster;
+                if (d.item.poster.isEmpty() || d.item.isMovieNation()) {
+                    d.item.poster = previewItem.poster;
+                }
             }
             bindPreview(d.item);
             if (d.item.isSeries() && d.currentSeason > 0 && d.currentEpisode > 0) {
@@ -878,9 +890,14 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
             @Override
             public void run() {
                 try {
-                    final TitleDetail epDetail = LibraryStore.SOURCE_MOVIENATION.equals(source)
-                            ? store.getMovieNationApi().fetchDetail(ep.url)
-                            : store.getApi().fetchDetail(ep.url, 0);
+                    final TitleDetail epDetail;
+                    if (LibraryStore.SOURCE_MOVIENATION.equals(source)) {
+                        epDetail = store.getMovieNationApi().fetchDetail(ep.url);
+                    } else if (LibraryStore.SOURCE_HDPLAY4U.equals(source)) {
+                        epDetail = store.getHdPlay4uApi().fetchDetail(ep.url, ep.season);
+                    } else {
+                        epDetail = store.getApi().fetchDetail(ep.url, 0);
+                    }
                     handler.post(new Runnable() {
                         @Override
                         public void run() {
