@@ -193,8 +193,8 @@ public class HomeTabView extends FrameLayout
             titles.addAll(provider.topSeries);
             catalogs.add(titles);
         }
-        HomeFeed.Shelf movies = new HomeFeed.Shelf("ALL SOURCES", "Movies", "/movies");
-        HomeFeed.Shelf series = new HomeFeed.Shelf("ALL SOURCES", "Shows", "/series");
+        HomeFeed.Shelf movies = new HomeFeed.Shelf("Multimovie", "Movies", "/movies");
+        HomeFeed.Shelf series = new HomeFeed.Shelf("Multimovie", "Shows", "/series");
         for (TitleItem item : com.multimovies.app.model.SourceCatalog.merge(catalogs)) {
             if (combined.heroSlides.size() < 12) combined.heroSlides.add(item);
             HomeFeed.Shelf shelf = item.isSeries() ? series : movies;
@@ -278,7 +278,7 @@ public class HomeTabView extends FrameLayout
 
         // Text-only brand wordmark floating over hero (no bar/box background)
         TextView brandTitle = new TextView(ctx);
-        brandTitle.setText("All sources");
+        brandTitle.setText("Multimovie");
         brandTitle.setTextColor(Color.WHITE);
         brandTitle.setTextSize(25);
         brandTitle.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC));
@@ -290,26 +290,7 @@ public class HomeTabView extends FrameLayout
                 GlassStyle.statusBarHeight(ctx) + GlassStyle.dp(ctx, 10), 0, 0);
         hero.addView(brandTitle, btLp);
 
-        TextView sourceSwitch = new TextView(ctx);
-        sourceSwitch.setText(store.getActiveSourceLabel() + " ⇄");
-        sourceSwitch.setTextColor(Color.WHITE);
-        sourceSwitch.setTextSize(11.5f);
-        sourceSwitch.setTypeface(Typeface.DEFAULT_BOLD);
-        sourceSwitch.setPadding(GlassStyle.dp(ctx, 11), GlassStyle.dp(ctx, 5),
-                GlassStyle.dp(ctx, 11), GlassStyle.dp(ctx, 5));
-        sourceSwitch.setBackground(GlassStyle.glassPanel(ctx, 14, 0x88121722, 0x42FFFFFF));
-        sourceSwitch.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                store.cycleActiveSource();
-            }
-        });
-        FrameLayout.LayoutParams ssLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | Gravity.END);
-        ssLp.setMargins(0, GlassStyle.statusBarHeight(ctx) + GlassStyle.dp(ctx, 12),
-                GlassStyle.dp(ctx, 16), 0);
-        hero.addView(sourceSwitch, ssLp);
+
 
         LinearLayout copy = new LinearLayout(ctx);
         copy.setOrientation(LinearLayout.VERTICAL);
@@ -479,7 +460,7 @@ public class HomeTabView extends FrameLayout
         heroIndex = index;
         TitleItem item = heroSlides.get(index);
         ImageLoader.get(getContext()).load(item.backdrop, heroBackdrop, 960);
-        heroKicker.setText((item.sourceOptions != null && item.sourceOptions.size() > 1 ? "Recommended · " : "") + item.sourceName());
+        heroKicker.setText("Multimovie");
         heroTitle.setText(item.title);
 
         StringBuilder meta = new StringBuilder();

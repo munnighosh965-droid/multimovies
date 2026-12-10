@@ -63,11 +63,6 @@ public class SearchTabView extends FrameLayout
     private EditText searchInput;
     private ImageView clearBtn;
     private TextView searchGoBtn;
-    private TextView sourceToggleBtn;
-    private TextView pillAll;
-    private TextView pillMm;
-    private TextView pillMn;
-    private TextView pillHdp;
     private TextView sectionHeading;
     private LinearLayout gridContainer;
     private ProgressBar progressBar;
@@ -121,21 +116,7 @@ public class SearchTabView extends FrameLayout
         headerRow.addView(pageTitle, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        sourceToggleBtn = new TextView(ctx);
-        sourceToggleBtn.setText(store.getActiveSourceLabel() + " ⇄");
-        sourceToggleBtn.setTextColor(Color.WHITE);
-        sourceToggleBtn.setTextSize(11.5f);
-        sourceToggleBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        sourceToggleBtn.setPadding(GlassStyle.dp(ctx, 11), GlassStyle.dp(ctx, 6),
-                GlassStyle.dp(ctx, 11), GlassStyle.dp(ctx, 6));
-        sourceToggleBtn.setBackground(GlassStyle.glassPanel(ctx, 14, 0x28FFFFFF, 0x3CFFFFFF));
-        sourceToggleBtn.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                store.cycleActiveSource();
-            }
-        });
-        headerRow.addView(sourceToggleBtn);
+
         outer.addView(headerRow);
 
         // Glass Search Box with explicit Search button
@@ -153,7 +134,7 @@ public class SearchTabView extends FrameLayout
                 GlassStyle.dp(ctx, 20), GlassStyle.dp(ctx, 20)));
 
         searchInput = new EditText(ctx);
-        searchInput.setHint("Search all 3 sources…");
+        searchInput.setHint("Search Multimovie…");
         searchInput.setHintTextColor(GlassStyle.COLOR_TEXT_MUTED);
         searchInput.setTextColor(Color.WHITE);
         searchInput.setTextSize(14.5f);
@@ -200,33 +181,6 @@ public class SearchTabView extends FrameLayout
         goLp.leftMargin = GlassStyle.dp(ctx, 4);
         searchBar.addView(searchGoBtn, goLp);
         outer.addView(searchBar);
-
-        // Source Scope Filter Pills
-        HorizontalScrollView scopeScroll = new HorizontalScrollView(ctx);
-        scopeScroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout scopeRow = new LinearLayout(ctx);
-        scopeRow.setOrientation(LinearLayout.HORIZONTAL);
-        scopeRow.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams scLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        scLp.topMargin = GlassStyle.dp(ctx, 10);
-
-        pillAll = makeScopePill(ctx, "All Sources", SCOPE_ALL);
-        pillMm = makeScopePill(ctx, "MultiMovies", SCOPE_MULTIMOVIES);
-        pillMn = makeScopePill(ctx, "MovieNation", SCOPE_MOVIENATION);
-        pillHdp = makeScopePill(ctx, "HDPlay4u", SCOPE_HDPLAY4U);
-
-        LinearLayout.LayoutParams pLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pLp.rightMargin = GlassStyle.dp(ctx, 8);
-        scopeRow.addView(pillAll, new LinearLayout.LayoutParams(pLp));
-        scopeRow.addView(pillMm, new LinearLayout.LayoutParams(pLp));
-        scopeRow.addView(pillMn, new LinearLayout.LayoutParams(pLp));
-        scopeRow.addView(pillHdp, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        scopeScroll.addView(scopeRow);
-        outer.addView(scopeScroll, scLp);
-        refreshScopePills();
 
         // Header + Surprise Me Row
         LinearLayout subRow = new LinearLayout(ctx);
@@ -368,61 +322,6 @@ public class SearchTabView extends FrameLayout
         });
     }
 
-    private TextView makeScopePill(Context ctx, String label, final int scope) {
-        TextView tv = new TextView(ctx);
-        tv.setText(label);
-        tv.setTextColor(Color.WHITE);
-        tv.setTextSize(12);
-        tv.setTypeface(Typeface.DEFAULT_BOLD);
-        tv.setPadding(GlassStyle.dp(ctx, 13), GlassStyle.dp(ctx, 6),
-                GlassStyle.dp(ctx, 13), GlassStyle.dp(ctx, 6));
-        tv.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (searchScope == scope) {
-                    return;
-                }
-                searchScope = scope;
-                refreshScopePills();
-                String q = searchInput != null ? searchInput.getText().toString().trim() : "";
-                if (!q.isEmpty()) {
-                    if (q.equals(activeQuery)) {
-                        boolean needMissing = (scope == SCOPE_MULTIMOVIES && !mmDone)
-                                || (scope == SCOPE_MOVIENATION && !mnDone)
-                                || (scope == SCOPE_HDPLAY4U && !hdpDone)
-                                || (scope == SCOPE_ALL && (!mmDone || !mnDone || !hdpDone));
-                        if (!needMissing) {
-                            renderActiveSearchState();
-                            return;
-                        }
-                    }
-                    runSearch(q);
-                } else {
-                    loadSuggestions();
-                }
-            }
-        });
-        return tv;
-    }
-
-    private void refreshScopePills() {
-        Context ctx = getContext();
-        applyPillStyle(ctx, pillAll, searchScope == SCOPE_ALL);
-        applyPillStyle(ctx, pillMm, searchScope == SCOPE_MULTIMOVIES);
-        applyPillStyle(ctx, pillMn, searchScope == SCOPE_MOVIENATION);
-        applyPillStyle(ctx, pillHdp, searchScope == SCOPE_HDPLAY4U);
-    }
-
-    private static void applyPillStyle(Context ctx, TextView tv, boolean active) {
-        if (tv == null) {
-            return;
-        }
-        tv.setBackground(active
-                ? GlassStyle.tintedAccentButton(ctx, 15)
-                : GlassStyle.glassPanel(ctx, 15, 0x22FFFFFF, 0x33FFFFFF));
-        tv.setTextColor(active ? Color.WHITE : GlassStyle.COLOR_TEXT_SECONDARY);
-    }
-
     private void submitExplicitSearch() {
         if (pendingSearch != null) {
             handler.removeCallbacks(pendingSearch);
@@ -558,7 +457,7 @@ public class SearchTabView extends FrameLayout
         List<TitleItem> combined = interleaveLists(lists, 36);
         if (!combined.isEmpty() || allFinished) {
             progressBar.setVisibility(View.GONE);
-            renderGrid(combined, "Start typing to search MultiMovies, MovieNation & HDPlay4u.", true);
+            renderGrid(combined, "Start typing to search Multimovie.", true);
         }
     }
 
@@ -708,12 +607,7 @@ public class SearchTabView extends FrameLayout
             if (!display.isEmpty()) {
                 progressBar.setVisibility(View.GONE);
             }
-            List<String> pending = new ArrayList<String>(3);
-            if (!mmDone) pending.add("MM");
-            if (!mnDone) pending.add("MN");
-            if (!hdpDone) pending.add("HDP");
-            sectionHeading.setText("Results for \"" + activeQuery + "\" · updating "
-                    + joinLabels(pending) + "…");
+            sectionHeading.setText("Searching Multimovie…");
             renderGrid(display, "", showBadges);
             return;
         }
@@ -735,14 +629,7 @@ public class SearchTabView extends FrameLayout
         }
 
         if (searchScope == SCOPE_ALL) {
-            StringBuilder sb = new StringBuilder();
-            sb.append(display.size()).append(" results (MM ").append(lastMmResults.size())
-                    .append(" · MN ").append(lastMnResults.size())
-                    .append(" · HDP ").append(lastHdpResults.size()).append(")");
-            if (mmError != null) sb.append(" · MM offline");
-            if (mnError != null) sb.append(" · MN offline");
-            if (hdpError != null) sb.append(" · HDP offline");
-            sectionHeading.setText(sb.toString());
+            sectionHeading.setText("Multimovie · " + display.size() + " results");
         } else {
             sectionHeading.setText("Results for \"" + activeQuery + "\" (" + display.size() + ")");
         }
@@ -895,9 +782,6 @@ public class SearchTabView extends FrameLayout
 
     @Override
     public void onSourceChanged(String activeSource) {
-        if (sourceToggleBtn != null) {
-            sourceToggleBtn.setText(store.getActiveSourceLabel() + " ⇄");
-        }
         String q = searchInput != null ? searchInput.getText().toString().trim() : "";
         if (q.isEmpty()) {
             loadSuggestions();
