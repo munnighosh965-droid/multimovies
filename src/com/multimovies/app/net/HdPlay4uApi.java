@@ -491,7 +491,11 @@ public class HdPlay4uApi {
             if (!sPoster.isEmpty() && item.poster.isEmpty()) item.poster = sPoster;
             if (!sBack.isEmpty() && item.backdrop.isEmpty()) item.backdrop = sBack;
 
-            String rootPath = seriesObj.optString("root", cleanPath);
+            // The provider's "root" is the shared /series prefix. Keep the title ID
+            // from the watch URL when switching episodes or seasons.
+            String watchPath = playObj == null ? cleanPath : playObj.optString("watch_url", cleanPath);
+            String rootPath = toRelPath(watchPath).split("[?#]", 2)[0]
+                    .replaceFirst("/s-[0-9]+/ep-[0-9]+/?$", "");
             int curSeason = seasonOverride > 0 ? seasonOverride : seriesObj.optInt("season", 1);
             int curEp = seriesObj.optInt("episode", 1);
 
