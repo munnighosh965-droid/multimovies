@@ -145,13 +145,13 @@ public class HomeTabView extends FrameLayout
         loadingSpinner.setVisibility(feed == null ? View.VISIBLE : View.GONE);
         errorBox.setVisibility(View.GONE);
         final List<TitleItem> history = store.getHistory();
-        final boolean useHdHub = store.isHdHubActive();
+        final boolean useMovieNation = store.isMovieNationActive();
         executor.execute(new Runnable() {
             @Override
             public void run() {
                 try {
-                    final HomeFeed loaded = useHdHub
-                            ? store.getHdHubApi().fetchHome()
+                    final HomeFeed loaded = useMovieNation
+                            ? store.getMovieNationApi().fetchHome()
                             : store.getApi().fetchHome(history);
                     handler.post(new Runnable() {
                         @Override
@@ -241,7 +241,7 @@ public class HomeTabView extends FrameLayout
 
         // Text-only brand wordmark floating over hero (no bar/box background)
         TextView brandTitle = new TextView(ctx);
-        brandTitle.setText(store.isHdHubActive() ? "HDHub4u" : "MultiMovies");
+        brandTitle.setText(store.isMovieNationActive() ? "MovieNation" : "MultiMovies");
         brandTitle.setTextColor(Color.WHITE);
         brandTitle.setTextSize(25);
         brandTitle.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC));
@@ -254,7 +254,7 @@ public class HomeTabView extends FrameLayout
         hero.addView(brandTitle, btLp);
 
         TextView sourceSwitch = new TextView(ctx);
-        sourceSwitch.setText(store.isHdHubActive() ? "HDHub4u ⇄" : "MultiMovies ⇄");
+        sourceSwitch.setText(store.isMovieNationActive() ? "MovieNation ⇄" : "MultiMovies ⇄");
         sourceSwitch.setTextColor(Color.WHITE);
         sourceSwitch.setTextSize(11.5f);
         sourceSwitch.setTypeface(Typeface.DEFAULT_BOLD);
@@ -264,9 +264,9 @@ public class HomeTabView extends FrameLayout
         sourceSwitch.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                store.setActiveSource(store.isHdHubActive()
+                store.setActiveSource(store.isMovieNationActive()
                         ? LibraryStore.SOURCE_MULTIMOVIES
-                        : LibraryStore.SOURCE_HDHUB4U);
+                        : LibraryStore.SOURCE_MOVIENATION);
             }
         });
         FrameLayout.LayoutParams ssLp = new FrameLayout.LayoutParams(

@@ -82,7 +82,7 @@ public class SearchTabView extends FrameLayout
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         sourceToggleBtn = new TextView(ctx);
-        sourceToggleBtn.setText(store.isHdHubActive() ? "HDHub4u ⇄" : "MultiMovies ⇄");
+        sourceToggleBtn.setText(store.isMovieNationActive() ? "MovieNation ⇄" : "MultiMovies ⇄");
         sourceToggleBtn.setTextColor(Color.WHITE);
         sourceToggleBtn.setTextSize(11.5f);
         sourceToggleBtn.setTypeface(Typeface.DEFAULT_BOLD);
@@ -92,9 +92,9 @@ public class SearchTabView extends FrameLayout
         sourceToggleBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                store.setActiveSource(store.isHdHubActive()
+                store.setActiveSource(store.isMovieNationActive()
                         ? LibraryStore.SOURCE_MULTIMOVIES
-                        : LibraryStore.SOURCE_HDHUB4U);
+                        : LibraryStore.SOURCE_MOVIENATION);
             }
         });
         headerRow.addView(sourceToggleBtn);
@@ -175,13 +175,13 @@ public class SearchTabView extends FrameLayout
                 surpriseBtn.setEnabled(false);
                 surpriseBtn.setText("Picking…");
                 final List<TitleItem> hist = store.getHistory();
-                final boolean useHdHub = store.isHdHubActive();
+                final boolean useMovieNation = store.isMovieNationActive();
                 executor.execute(new Runnable() {
                     @Override
                     public void run() {
                         try {
-                            final TitleItem pick = useHdHub
-                                    ? store.getHdHubApi().discoverSurprise()
+                            final TitleItem pick = useMovieNation
+                                    ? store.getMovieNationApi().discoverSurprise()
                                     : store.getApi().discoverSurprise(hist);
                             handler.post(new Runnable() {
                                 @Override
@@ -297,13 +297,13 @@ public class SearchTabView extends FrameLayout
         emptyText.setVisibility(View.GONE);
         progressBar.setVisibility(View.VISIBLE);
         final List<TitleItem> hist = store.getHistory();
-        final boolean useHdHub = store.isHdHubActive();
+        final boolean useMovieNation = store.isMovieNationActive();
         executor.execute(new Runnable() {
             @Override
             public void run() {
                 try {
-                    final List<TitleItem> items = useHdHub
-                            ? store.getHdHubApi().fetchRecentSuggestions()
+                    final List<TitleItem> items = useMovieNation
+                            ? store.getMovieNationApi().fetchRecentSuggestions()
                             : store.getApi().discoverSuggestions(hist);
                     handler.post(new Runnable() {
                         @Override
@@ -334,13 +334,13 @@ public class SearchTabView extends FrameLayout
         sectionHeading.setText("Results for \"" + query + "\"");
         emptyText.setVisibility(View.GONE);
         progressBar.setVisibility(View.VISIBLE);
-        final boolean useHdHub = store.isHdHubActive();
+        final boolean useMovieNation = store.isMovieNationActive();
         executor.execute(new Runnable() {
             @Override
             public void run() {
                 try {
-                    final List<TitleItem> items = useHdHub
-                            ? store.getHdHubApi().search(query)
+                    final List<TitleItem> items = useMovieNation
+                            ? store.getMovieNationApi().search(query)
                             : store.getApi().search(query);
                     handler.post(new Runnable() {
                         @Override
@@ -428,7 +428,7 @@ public class SearchTabView extends FrameLayout
     @Override
     public void onSourceChanged(String activeSource) {
         if (sourceToggleBtn != null) {
-            sourceToggleBtn.setText(store.isHdHubActive() ? "HDHub4u ⇄" : "MultiMovies ⇄");
+            sourceToggleBtn.setText(store.isMovieNationActive() ? "MovieNation ⇄" : "MultiMovies ⇄");
         }
         String q = searchInput != null ? searchInput.getText().toString().trim() : "";
         if (q.length() >= 2) {

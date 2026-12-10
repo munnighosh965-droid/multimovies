@@ -19,7 +19,7 @@ public class TitleItem implements Serializable {
     public String backdrop;
     public String overview;
     public String label;
-    public String source; // "mm" or "hdhub4u"
+    public String source; // "mm" or "movienation"
     public int season;
     public int episode;
     public String episodeTitle;
@@ -67,8 +67,8 @@ public class TitleItem implements Serializable {
         return sb.toString();
     }
 
-    public boolean isHdHub() {
-        return "hdhub4u".equals(source);
+    public boolean isMovieNation() {
+        return "movienation".equals(source);
     }
 
     public JSONObject toJson() {

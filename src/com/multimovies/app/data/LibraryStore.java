@@ -9,8 +9,8 @@ import com.multimovies.app.model.PlaylistItem;
 import com.multimovies.app.model.ServerSource;
 import com.multimovies.app.model.TitleItem;
 import com.multimovies.app.model.UserAccount;
-import com.multimovies.app.net.HdHub4uApi;
 import com.multimovies.app.net.HttpClient;
+import com.multimovies.app.net.MovieNationApi;
 import com.multimovies.app.net.MultiMoviesApi;
 
 import org.json.JSONArray;
@@ -38,8 +38,8 @@ public class LibraryStore {
     }
 
     public static final String SOURCE_MULTIMOVIES = "mm";
-    public static final String SOURCE_HDHUB4U = "hdhub4u";
-    public static final String DEFAULT_HDHUB_URL = "https://new17.hdhub4u.cl";
+    public static final String SOURCE_MOVIENATION = "movienation";
+    public static final String DEFAULT_MOVIENATION_URL = "https://movienation.bond";
 
     private static final String PREFS = "mm_library_v2";
     private static final String KEY_WATCHLIST = "watchlist";
@@ -52,13 +52,13 @@ public class LibraryStore {
     private static final String KEY_PREF_SRV_NAME = "pref_srv_name";
     private static final String KEY_SPEED = "playback_speed";
     private static final String KEY_ACTIVE_SOURCE = "active_source";
-    private static final String KEY_HDHUB_URL = "hdhub_base_url";
+    private static final String KEY_MOVIENATION_URL = "movienation_base_url";
 
     private static volatile LibraryStore instance;
 
     private final SharedPreferences prefs;
     private final MultiMoviesApi api;
-    private final HdHub4uApi hdHubApi;
+    private final MovieNationApi movieNationApi;
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Set<OnLibraryChangedListener> listeners = new CopyOnWriteArraySet<OnLibraryChangedListener>();
@@ -72,10 +72,10 @@ public class LibraryStore {
         this.prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         HttpClient client = new HttpClient(app);
         this.api = new MultiMoviesApi(client);
-        this.hdHubApi = new HdHub4uApi(client, new HdHub4uApi.BaseUrlProvider() {
+        this.movieNationApi = new MovieNationApi(client, new MovieNationApi.BaseUrlProvider() {
             @Override
             public String getBaseUrl() {
-                return getHdHubBaseUrl();
+                return getMovieNationBaseUrl();
             }
         });
     }
@@ -95,20 +95,24 @@ public class LibraryStore {
         return api;
     }
 
-    public HdHub4uApi getHdHubApi() {
-        return hdHubApi;
+    public MovieNationApi getMovieNationApi() {
+        return movieNationApi;
     }
 
     public String getActiveSource() {
-        return prefs.getString(KEY_ACTIVE_SOURCE, SOURCE_MULTIMOVIES);
+        String raw = prefs.getString(KEY_ACTIVE_SOURCE, SOURCE_MULTIMOVIES);
+        if ("hdhub4u".equals(raw)) {
+            return SOURCE_MOVIENATION;
+        }
+        return SOURCE_MOVIENATION.equals(raw) ? SOURCE_MOVIENATION : SOURCE_MULTIMOVIES;
     }
 
-    public boolean isHdHubActive() {
-        return SOURCE_HDHUB4U.equals(getActiveSource());
+    public boolean isMovieNationActive() {
+        return SOURCE_MOVIENATION.equals(getActiveSource());
     }
 
     public void setActiveSource(final String source) {
-        final String next = SOURCE_HDHUB4U.equals(source) ? SOURCE_HDHUB4U : SOURCE_MULTIMOVIES;
+        final String next = SOURCE_MOVIENATION.equals(source) ? SOURCE_MOVIENATION : SOURCE_MULTIMOVIES;
         if (next.equals(getActiveSource())) {
             return;
         }
@@ -123,14 +127,14 @@ public class LibraryStore {
         });
     }
 
-    public String getHdHubBaseUrl() {
-        return prefs.getString(KEY_HDHUB_URL, DEFAULT_HDHUB_URL);
+    public String getMovieNationBaseUrl() {
+        return prefs.getString(KEY_MOVIENATION_URL, DEFAULT_MOVIENATION_URL);
     }
 
-    public void setHdHubBaseUrl(String raw) {
-        String clean = raw != null ? raw.trim() : DEFAULT_HDHUB_URL;
+    public void setMovieNationBaseUrl(String raw) {
+        String clean = raw != null ? raw.trim() : DEFAULT_MOVIENATION_URL;
         if (clean.isEmpty()) {
-            clean = DEFAULT_HDHUB_URL;
+            clean = DEFAULT_MOVIENATION_URL;
         }
         if (!clean.startsWith("http://") && !clean.startsWith("https://")) {
             clean = "https://" + clean;
@@ -138,13 +142,13 @@ public class LibraryStore {
         while (clean.endsWith("/")) {
             clean = clean.substring(0, clean.length() - 1);
         }
-        prefs.edit().putString(KEY_HDHUB_URL, clean).apply();
-        if (isHdHubActive()) {
+        prefs.edit().putString(KEY_MOVIENATION_URL, clean).apply();
+        if (isMovieNationActive()) {
             mainHandler.post(new Runnable() {
                 @Override
                 public void run() {
                     for (OnSourceChangedListener l : sourceListeners) {
-                        l.onSourceChanged(SOURCE_HDHUB4U);
+                        l.onSourceChanged(SOURCE_MOVIENATION);
                     }
                 }
             });

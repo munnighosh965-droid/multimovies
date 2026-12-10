@@ -58,22 +58,22 @@ public class ExploreTabView extends FrameLayout
             new CategoryChip("Animation", "/genre/animation")
     };
 
-    private static final CategoryChip[] HDHUB_CATEGORIES = {
+    private static final CategoryChip[] MOVIENATION_CATEGORIES = {
             new CategoryChip("Latest", "/"),
-            new CategoryChip("Bollywood", "/category/bollywood-movies/"),
-            new CategoryChip("Hollywood", "/category/hollywood-movies/"),
-            new CategoryChip("South Hindi", "/category/south-hindi-movies/"),
-            new CategoryChip("Web Series", "/category/category/web-series/"),
-            new CategoryChip("Netflix", "/category/netflix/"),
-            new CategoryChip("Prime Video", "/category/amazon-prime-video/"),
-            new CategoryChip("JioHotstar", "/category/jiohotstar/"),
-            new CategoryChip("Crunchyroll", "/category/crunchyroll/"),
-            new CategoryChip("Action", "/category/action-movies/"),
-            new CategoryChip("Comedy", "/category/comedy-movies/"),
-            new CategoryChip("Horror", "/category/horror-movies/"),
-            new CategoryChip("Thriller", "/category/thriller/"),
-            new CategoryChip("Sci-Fi", "/category/sci-fi/"),
-            new CategoryChip("Animation", "/category/animated-movies/")
+            new CategoryChip("Bollywood", "/bollywood-movies/"),
+            new CategoryChip("Hollywood Hindi", "/hollywood-hindi-movies/"),
+            new CategoryChip("South Hindi", "/south-hindi-dubbed/"),
+            new CategoryChip("Web Series", "/web-series/"),
+            new CategoryChip("Hindi Dubbed", "/hindi-dubbed-movies/"),
+            new CategoryChip("Netflix", "/netflix/"),
+            new CategoryChip("Prime Video", "/amazon-prime-video/"),
+            new CategoryChip("Disney+", "/disney-hotstar/"),
+            new CategoryChip("Action", "/action/"),
+            new CategoryChip("Comedy", "/comedy/"),
+            new CategoryChip("Horror", "/horror/"),
+            new CategoryChip("Thriller", "/thriller/"),
+            new CategoryChip("Sci-Fi", "/sci-fi/"),
+            new CategoryChip("Animation", "/animation-movies/")
     };
 
     private static final String[] SORT_LABELS = {
@@ -111,7 +111,7 @@ public class ExploreTabView extends FrameLayout
         buildUi();
         store.addListener(this);
         store.addSourceListener(this);
-        if (store.isHdHubActive()) {
+        if (store.isMovieNationActive()) {
             loadPath("/", "Latest", true);
         } else {
             loadPath("/catalog", "All", true);
@@ -150,7 +150,7 @@ public class ExploreTabView extends FrameLayout
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         sourceToggleBtn = new TextView(ctx);
-        sourceToggleBtn.setText(store.isHdHubActive() ? "HDHub4u ⇄" : "MultiMovies ⇄");
+        sourceToggleBtn.setText(store.isMovieNationActive() ? "MovieNation ⇄" : "MultiMovies ⇄");
         sourceToggleBtn.setTextColor(Color.WHITE);
         sourceToggleBtn.setTextSize(11.5f);
         sourceToggleBtn.setTypeface(Typeface.DEFAULT_BOLD);
@@ -160,9 +160,9 @@ public class ExploreTabView extends FrameLayout
         sourceToggleBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                store.setActiveSource(store.isHdHubActive()
+                store.setActiveSource(store.isMovieNationActive()
                         ? LibraryStore.SOURCE_MULTIMOVIES
-                        : LibraryStore.SOURCE_HDHUB4U);
+                        : LibraryStore.SOURCE_MOVIENATION);
             }
         });
         LinearLayout.LayoutParams srcLp = new LinearLayout.LayoutParams(
@@ -253,12 +253,12 @@ public class ExploreTabView extends FrameLayout
         progressBar.setVisibility(reset ? View.VISIBLE : View.GONE);
         loadMoreBtn.setText("Loading…");
 
-        if (!store.isHdHubActive() && "/collections".equals(path)) {
+        if (!store.isMovieNationActive() && "/collections".equals(path)) {
             sortBtn.setVisibility(View.GONE);
             loadCollections();
             return;
         }
-        boolean supportsSort = !store.isHdHubActive() && !path.contains("/episodes");
+        boolean supportsSort = !store.isMovieNationActive() && !path.contains("/episodes");
         sortBtn.setVisibility(supportsSort ? View.VISIBLE : View.GONE);
 
         String fullPath = path;
@@ -269,13 +269,13 @@ public class ExploreTabView extends FrameLayout
 
         final String reqPath = fullPath;
         final int page = currentPage;
-        final boolean useHdHub = store.isHdHubActive();
+        final boolean useMovieNation = store.isMovieNationActive();
         executor.execute(new Runnable() {
             @Override
             public void run() {
                 try {
-                    final CatalogPage res = useHdHub
-                            ? store.getHdHubApi().fetchCatalog(reqPath, page)
+                    final CatalogPage res = useMovieNation
+                            ? store.getMovieNationApi().fetchCatalog(reqPath, page)
                             : store.getApi().fetchCatalog(reqPath, page);
                     handler.post(new Runnable() {
                         @Override
@@ -335,7 +335,7 @@ public class ExploreTabView extends FrameLayout
     private void renderCategoryChips() {
         chipsRow.removeAllViews();
         Context ctx = getContext();
-        CategoryChip[] list = store.isHdHubActive() ? HDHUB_CATEGORIES : CATEGORIES;
+        CategoryChip[] list = store.isMovieNationActive() ? MOVIENATION_CATEGORIES : CATEGORIES;
         for (final CategoryChip c : list) {
             boolean active = c.path.equals(currentPath);
             TextView tv = new TextView(ctx);
@@ -478,9 +478,9 @@ public class ExploreTabView extends FrameLayout
     @Override
     public void onSourceChanged(String activeSource) {
         if (sourceToggleBtn != null) {
-            sourceToggleBtn.setText(store.isHdHubActive() ? "HDHub4u ⇄" : "MultiMovies ⇄");
+            sourceToggleBtn.setText(store.isMovieNationActive() ? "MovieNation ⇄" : "MultiMovies ⇄");
         }
-        if (store.isHdHubActive()) {
+        if (store.isMovieNationActive()) {
             loadPath("/", "Latest", true);
         } else {
             loadPath("/catalog", "All", true);

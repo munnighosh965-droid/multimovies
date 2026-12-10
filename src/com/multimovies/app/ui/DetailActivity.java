@@ -106,10 +106,10 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         String srcExtra = getIntent().getStringExtra(EXTRA_SOURCE);
         if (srcExtra != null && !srcExtra.isEmpty()) {
             source = srcExtra;
-        } else if (previewItem != null && previewItem.isHdHub()) {
-            source = LibraryStore.SOURCE_HDHUB4U;
-        } else if (targetUrl != null && targetUrl.contains("hdhub4u")) {
-            source = LibraryStore.SOURCE_HDHUB4U;
+        } else if (previewItem != null && previewItem.isMovieNation()) {
+            source = LibraryStore.SOURCE_MOVIENATION;
+        } else if (targetUrl != null && targetUrl.contains("movienation")) {
+            source = LibraryStore.SOURCE_MOVIENATION;
         } else {
             source = store.getActiveSource();
         }
@@ -490,8 +490,8 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
             @Override
             public void run() {
                 try {
-                    final TitleDetail res = LibraryStore.SOURCE_HDHUB4U.equals(source)
-                            ? store.getHdHubApi().fetchDetail(targetUrl)
+                    final TitleDetail res = LibraryStore.SOURCE_MOVIENATION.equals(source)
+                            ? store.getMovieNationApi().fetchDetail(targetUrl)
                             : store.getApi().fetchDetail(targetUrl, seasonOverride);
                     handler.post(new Runnable() {
                         @Override
@@ -516,6 +516,12 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
 
     private void bindDetail(final TitleDetail d) {
         if (d.item != null) {
+            if (previewItem != null && !previewItem.poster.isEmpty() && d.item.isMovieNation()) {
+                if (d.item.backdrop.isEmpty()) {
+                    d.item.backdrop = d.item.poster;
+                }
+                d.item.poster = previewItem.poster;
+            }
             bindPreview(d.item);
             if (d.item.isSeries() && d.currentSeason > 0 && d.currentEpisode > 0) {
                 playBtn.setText("▶  Play S" + d.currentSeason + " E" + d.currentEpisode);

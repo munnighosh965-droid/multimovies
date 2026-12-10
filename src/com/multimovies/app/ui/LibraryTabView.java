@@ -193,7 +193,7 @@ public class LibraryTabView extends FrameLayout
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         crLp.topMargin = GlassStyle.dp(ctx, 10);
 
-        boolean hd = store.isHdHubActive();
+        boolean mn = store.isMovieNationActive();
         TextView mmChip = new TextView(ctx);
         mmChip.setText("MultiMovies");
         mmChip.setTextColor(Color.WHITE);
@@ -202,7 +202,7 @@ public class LibraryTabView extends FrameLayout
         mmChip.setGravity(Gravity.CENTER);
         mmChip.setPadding(GlassStyle.dp(ctx, 14), GlassStyle.dp(ctx, 9),
                 GlassStyle.dp(ctx, 14), GlassStyle.dp(ctx, 9));
-        mmChip.setBackground(!hd
+        mmChip.setBackground(!mn
                 ? GlassStyle.tintedAccentButton(ctx, 16)
                 : GlassStyle.glassPanel(ctx, 16, 0x22FFFFFF, 0x34FFFFFF));
         mmChip.setOnClickListener(new OnClickListener() {
@@ -214,27 +214,27 @@ public class LibraryTabView extends FrameLayout
         chipRow.addView(mmChip, new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView hdChip = new TextView(ctx);
-        hdChip.setText("HDHub4u");
-        hdChip.setTextColor(Color.WHITE);
-        hdChip.setTextSize(13);
-        hdChip.setTypeface(Typeface.DEFAULT_BOLD);
-        hdChip.setGravity(Gravity.CENTER);
-        hdChip.setPadding(GlassStyle.dp(ctx, 14), GlassStyle.dp(ctx, 9),
+        TextView mnChip = new TextView(ctx);
+        mnChip.setText("MovieNation");
+        mnChip.setTextColor(Color.WHITE);
+        mnChip.setTextSize(13);
+        mnChip.setTypeface(Typeface.DEFAULT_BOLD);
+        mnChip.setGravity(Gravity.CENTER);
+        mnChip.setPadding(GlassStyle.dp(ctx, 14), GlassStyle.dp(ctx, 9),
                 GlassStyle.dp(ctx, 14), GlassStyle.dp(ctx, 9));
-        hdChip.setBackground(hd
+        mnChip.setBackground(mn
                 ? GlassStyle.tintedAccentButton(ctx, 16)
                 : GlassStyle.glassPanel(ctx, 16, 0x22FFFFFF, 0x34FFFFFF));
-        hdChip.setOnClickListener(new OnClickListener() {
+        mnChip.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                store.setActiveSource(LibraryStore.SOURCE_HDHUB4U);
+                store.setActiveSource(LibraryStore.SOURCE_MOVIENATION);
             }
         });
-        LinearLayout.LayoutParams hdLp = new LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams mnLp = new LinearLayout.LayoutParams(
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        hdLp.leftMargin = GlassStyle.dp(ctx, 10);
-        chipRow.addView(hdChip, hdLp);
+        mnLp.leftMargin = GlassStyle.dp(ctx, 10);
+        chipRow.addView(mnChip, mnLp);
         sourceCard.addView(chipRow, crLp);
 
         LinearLayout mirrorRow = new LinearLayout(ctx);
@@ -245,7 +245,7 @@ public class LibraryTabView extends FrameLayout
         mrLp.topMargin = GlassStyle.dp(ctx, 10);
 
         TextView mirrorTv = new TextView(ctx);
-        mirrorTv.setText("HDHub4u domain: " + store.getHdHubBaseUrl());
+        mirrorTv.setText("MovieNation domain: " + store.getMovieNationBaseUrl());
         mirrorTv.setTextColor(GlassStyle.COLOR_TEXT_SECONDARY);
         mirrorTv.setTextSize(11.5f);
         mirrorRow.addView(mirrorTv, new LinearLayout.LayoutParams(
@@ -262,34 +262,34 @@ public class LibraryTabView extends FrameLayout
         editMirror.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
-                showEditHdHubDialog();
+                showEditMovieNationDialog();
             }
         });
         mirrorRow.addView(editMirror);
         sourceCard.addView(mirrorRow, mrLp);
     }
 
-    private void showEditHdHubDialog() {
+    private void showEditMovieNationDialog() {
         final Context ctx = getContext();
         final EditText urlEt = new EditText(ctx);
-        urlEt.setText(store.getHdHubBaseUrl());
+        urlEt.setText(store.getMovieNationBaseUrl());
         urlEt.setTextColor(Color.WHITE);
         urlEt.setSingleLine(true);
         new AlertDialog.Builder(ctx, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("HDHub4u Domain URL")
+                .setTitle("MovieNation Domain URL")
                 .setView(urlEt)
                 .setPositiveButton("Save", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        store.setHdHubBaseUrl(urlEt.getText().toString());
+                        store.setMovieNationBaseUrl(urlEt.getText().toString());
                         renderSourceCard();
-                        Toast.makeText(ctx, "HDHub4u URL updated", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(ctx, "MovieNation URL updated", Toast.LENGTH_SHORT).show();
                     }
                 })
                 .setNegativeButton("Reset Default", new DialogInterface.OnClickListener() {
                     @Override
                     public void onClick(DialogInterface dialog, int which) {
-                        store.setHdHubBaseUrl(LibraryStore.DEFAULT_HDHUB_URL);
+                        store.setMovieNationBaseUrl(LibraryStore.DEFAULT_MOVIENATION_URL);
                         renderSourceCard();
                     }
                 })

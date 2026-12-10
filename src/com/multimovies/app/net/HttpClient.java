@@ -38,15 +38,21 @@ public class HttpClient {
     }
 
     public String get(String pathOrUrl) throws IOException {
-        return request("GET", resolveUrl(pathOrUrl), null, false, null);
+        return request("GET", resolveUrl(pathOrUrl), null, null, false, null);
     }
 
     public String getExternal(String fullUrl, Map<String, String> extraHeaders) throws IOException {
-        return request("GET", fullUrl, null, false, extraHeaders);
+        return request("GET", fullUrl, null, null, false, extraHeaders);
+    }
+
+    public String postFormExternal(String fullUrl, String formBody, Map<String, String> extraHeaders)
+            throws IOException {
+        return request("POST", fullUrl, formBody != null ? formBody : "",
+                "application/x-www-form-urlencoded; charset=UTF-8", false, extraHeaders);
     }
 
     public JSONObject getJsonExternal(String fullUrl, Map<String, String> extraHeaders) throws IOException {
-        String body = request("GET", fullUrl, null, true, extraHeaders);
+        String body = request("GET", fullUrl, null, null, true, extraHeaders);
         try {
             return new JSONObject(body);
         } catch (Exception e) {
@@ -55,7 +61,7 @@ public class HttpClient {
     }
 
     public JSONObject getJson(String pathOrUrl) throws IOException {
-        String body = request("GET", resolveUrl(pathOrUrl), null, true, null);
+        String body = request("GET", resolveUrl(pathOrUrl), null, null, true, null);
         try {
             return new JSONObject(body);
         } catch (Exception e) {
@@ -65,7 +71,8 @@ public class HttpClient {
 
     public JSONObject postJson(String pathOrUrl, JSONObject payload) throws IOException {
         String body = request("POST", resolveUrl(pathOrUrl),
-                payload != null ? payload.toString() : "{}", true, null);
+                payload != null ? payload.toString() : "{}",
+                "application/json; charset=UTF-8", true, null);
         try {
             JSONObject res = new JSONObject(body);
             String csrf = res.optString("csrf", "");
@@ -97,8 +104,8 @@ public class HttpClient {
         return BASE_URL + "/" + pathOrUrl;
     }
 
-    private String request(String method, String urlString, String jsonBody, boolean apiCall,
-                           Map<String, String> extraHeaders) throws IOException {
+    private String request(String method, String urlString, String bodyData, String contentType,
+                           boolean apiCall, Map<String, String> extraHeaders) throws IOException {
         HttpURLConnection conn = null;
         try {
             URL url = new URL(urlString);
@@ -133,10 +140,11 @@ public class HttpClient {
                 }
             }
 
-            if (jsonBody != null) {
+            if (bodyData != null) {
                 conn.setDoOutput(true);
-                conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-                byte[] bytes = jsonBody.getBytes(StandardCharsets.UTF_8);
+                conn.setRequestProperty("Content-Type",
+                        contentType != null ? contentType : "application/json; charset=UTF-8");
+                byte[] bytes = bodyData.getBytes(StandardCharsets.UTF_8);
                 conn.setFixedLengthStreamingMode(bytes.length);
                 try (OutputStream os = conn.getOutputStream()) {
                     os.write(bytes);

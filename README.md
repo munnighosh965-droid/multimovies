@@ -1,6 +1,6 @@
-# MultiMovies Android App (v2.5 Native + Liquid Glass)
+# MultiMovies Android App (v2.6 Native + Liquid Glass)
 
-A native Android movie & series streaming app powered by `https://m1.multimovies.bar` and `https://new17.hdhub4u.cl` (switchable sources + editable HDHub4u mirror URL) with an Apple Liquid Glass UI, AGSL refracting bottom navigator, and automatic in-app GitHub Releases updater.
+A native Android movie & series streaming app powered by `https://m1.multimovies.bar` and `https://movienation.bond` (switchable sources + editable MovieNation mirror URL, direct streaming without downloading via BollyDrive R2 & Instant HD players) with an Apple Liquid Glass UI, AGSL refracting bottom navigator, and automatic in-app GitHub Releases updater.
 
 ## Native Architecture
 
@@ -11,7 +11,7 @@ A native Android movie & series streaming app powered by `https://m1.multimovies
 - **Screens**:
   - **Home** ([HomeTabView.java](file:///data/user/0/ai.antigem/files/home/projects/multimovies/src/com/multimovies/app/ui/HomeTabView.java)): Hero carousel, networks, Continue Watching, personalized picks (`/api/discover`), shelves, latest episodes, Top 10 Movies/Shows.
   - **Explore** ([ExploreTabView.java](file:///data/user/0/ai.antigem/files/home/projects/multimovies/src/com/multimovies/app/ui/ExploreTabView.java)): Genres, providers, collections, sort filters, and paginated poster grid.
-  - **Search** ([SearchTabView.java](file:///data/user/0/ai.antigem/files/home/projects/multimovies/src/com/multimovies/app/ui/SearchTabView.java)): Debounced live search (`/api/search` and HDHub4u Pingora search), smart suggestions, and `Surprise Me`.
+  - **Search** ([SearchTabView.java](file:///data/user/0/ai.antigem/files/home/projects/multimovies/src/com/multimovies/app/ui/SearchTabView.java)): Debounced live search (`/api/search` and MovieNation search), smart suggestions, and `Surprise Me`.
   - **Detail & Library** ([DetailActivity.java](file:///data/user/0/ai.antigem/files/home/projects/multimovies/src/com/multimovies/app/ui/DetailActivity.java), [LibraryTabView.java](file:///data/user/0/ai.antigem/files/home/projects/multimovies/src/com/multimovies/app/ui/LibraryTabView.java)): Metadata, trailers, servers, seasons & episodes, Watchlist/Favorites/History/Playlists, cloud sync (`/api/user/*`), and **Updates** tab.
 - **In-App Pushed Updates** ([UpdateManager.java](file:///data/user/0/ai.antigem/files/home/projects/multimovies/src/com/multimovies/app/update/UpdateManager.java), [ApkFileProvider.java](file:///data/user/0/ai.antigem/files/home/projects/multimovies/src/com/multimovies/app/update/ApkFileProvider.java), [UpdateDialog.java](file:///data/user/0/ai.antigem/files/home/projects/multimovies/src/com/multimovies/app/ui/UpdateDialog.java)):
   - Checks GitHub Releases (`munnighosh965-droid/multimovies`) on startup and automatically pops up a Liquid Glass update dialog when a newer release APK is pushed, plus manual check/install inside **Library → Updates**.
@@ -24,4 +24,4 @@ A native Android movie & series streaming app powered by `https://m1.multimovies
 ./build.sh
 ```
 
-Signed APK output: `MultiMovies.apk` (`com.multimovies.app`, `versionCode 8`, `versionName 2.5`), signed with `release.keystore`.
+Signed APK output: `MultiMovies.apk` (`com.multimovies.app`, `versionCode 9`, `versionName 2.6`), signed with `release.keystore`.

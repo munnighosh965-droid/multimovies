@@ -348,7 +348,10 @@ public class PlayerActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         Map<String, String> headers = new HashMap<String, String>();
-        headers.put("Referer", HttpClient.BASE_URL + "/");
+        String ref = (item != null && item.isMovieNation())
+                ? store.getMovieNationBaseUrl() + "/"
+                : HttpClient.BASE_URL + "/";
+        headers.put("Referer", ref);
         embedWebView.loadUrl(server.url, headers);
 
         item.progressKnown = false;
@@ -413,7 +416,9 @@ public class PlayerActivity extends Activity {
             @Override
             public void run() {
                 try {
-                    final TitleDetail detail = store.getApi().fetchDetail(ep.url, 0);
+                    final TitleDetail detail = (item != null && item.isMovieNation())
+                            ? store.getMovieNationApi().fetchDetail(ep.url)
+                            : store.getApi().fetchDetail(ep.url, 0);
                     handler.post(new Runnable() {
                         @Override
                         public void run() {

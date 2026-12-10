@@ -65,7 +65,12 @@ public final class AdBlocker {
             "effectivegatecpm.com",
             "admaven.com",
             "monetag.com",
-            "whos.amung.us"
+            "whos.amung.us",
+            "agl002.online",
+            "seenproof.com",
+            "statsfilm.com",
+            "manivaemeus.com",
+            "yandex.ru"
     };
 
     public static final String EMBED_CLEAN_JS =
