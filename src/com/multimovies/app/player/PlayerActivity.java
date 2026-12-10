@@ -54,6 +54,15 @@ import java.util.concurrent.Executors;
  */
 public class PlayerActivity extends Activity {
 
+    // Let the provider initialize HLS first. Retry a stalled play gesture on the video itself.
+    private static final String HDPLAY_PLAY_FALLBACK =
+            "(function(){if(window.__mmPlayFallback)return;window.__mmPlayFallback=true;"
+            + "document.addEventListener('click',function(e){"
+            + "if(!e.target.closest||!e.target.closest('#bigPlay,#btnPlay'))return;"
+            + "var v=document.querySelector('video#video');if(!v||!v.paused)return;"
+            + "setTimeout(function(){if(v.isConnected&&v.paused&&!v.ended){"
+            + "var p=v.play();if(p)p.catch(function(){});}},0);},true);})();";
+
     public static final String EXTRA_ITEM = "item";
     public static final String EXTRA_SERVERS = "servers";
     public static final String EXTRA_SERVER_INDEX = "server_index";
@@ -287,7 +296,8 @@ public class PlayerActivity extends Activity {
         // Keep multiple windows enabled so target="_blank" / window.open() always route to onCreateWindow and get killed.
         s.setSupportMultipleWindows(true);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
-        s.setUserAgentString(HttpClient.USER_AGENT);
+        final boolean hdPlay = item != null && item.isHdPlay4u();
+        if (!hdPlay) s.setUserAgentString(HttpClient.USER_AGENT);
 
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(embedWebView, true);
@@ -364,7 +374,9 @@ public class PlayerActivity extends Activity {
                 if (AdBlocker.isBlocked(uri)) {
                     return AdBlocker.emptyResponse();
                 }
-                if ("GET".equalsIgnoreCase(request.getMethod())
+                // Keep the provider player document and its media session in Chromium.
+                if (!(hdPlay && request.isForMainFrame())
+                        && "GET".equalsIgnoreCase(request.getMethod())
                         && AdBlocker.shouldInterceptDocument(uri, request.getRequestHeaders(), request.isForMainFrame())) {
                     WebResourceResponse sanitized = AdBlocker.interceptAndSanitizeHtml(
                             uri.toString(), request.getRequestHeaders(), ref);
@@ -379,6 +391,9 @@ public class PlayerActivity extends Activity {
             public void onPageFinished(WebView view, String url) {
                 loadingSpinner.setVisibility(View.GONE);
                 view.evaluateJavascript(AdBlocker.EMBED_CLEAN_JS, null);
+                if (hdPlay && serverHost.equalsIgnoreCase(Uri.parse(url).getHost())) {
+                    view.evaluateJavascript(HDPLAY_PLAY_FALLBACK, null);
+                }
             }
         });
 
