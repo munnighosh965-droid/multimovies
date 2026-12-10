@@ -148,7 +148,7 @@ public final class UpdateDialog {
                 statusTv.setVisibility(View.VISIBLE);
                 statusTv.setText("Starting download…");
 
-                manager.downloadApk(info.apkUrl, new UpdateManager.DownloadCallback() {
+                manager.downloadApk(info, new UpdateManager.DownloadCallback() {
                     @Override
                     public void onProgress(int percent, long downloadedBytes, long totalBytes) {
                         if (percent >= 0) {

@@ -512,7 +512,7 @@ public class LibraryTabView extends FrameLayout
                     installBtn.setEnabled(false);
                     installBtn.setText("Downloading…");
                     progress.setVisibility(View.VISIBLE);
-                    updateManager.downloadApk(cachedRelease.apkUrl, new UpdateManager.DownloadCallback() {
+                    updateManager.downloadApk(cachedRelease, new UpdateManager.DownloadCallback() {
                         @Override
                         public void onProgress(int percent, long downloadedBytes, long totalBytes) {
                             if (percent >= 0) {
