@@ -61,7 +61,7 @@ public class RoundPosterWellView extends View {
     private final List<TitleItem> catalogItems = new ArrayList<TitleItem>();
     private final Map<Long, Integer> cellToCatalogIdx = new HashMap<Long, Integer>();
     private final List<VisiblePanel> drawPanels = new ArrayList<VisiblePanel>(48);
-    private final Map<String, Bitmap> slotBitmaps = new HashMap<String, Bitmap>();
+    private final android.util.LruCache<String, Long> retryAfter = new android.util.LruCache<>(64);
     private final Set<String> pendingUrls = new HashSet<String>();
 
     private final Camera camera3d = new Camera();
@@ -149,7 +149,7 @@ public class RoundPosterWellView extends View {
             TitleItem item = freshItems.get(i);
             if (item != null) {
                 catalogItems.add(item);
-                requestBitmapIfNeeded(bestPosterUrl(item));
+
             }
         }
         invalidate();
@@ -197,30 +197,20 @@ public class RoundPosterWellView extends View {
         return (item.poster != null && !item.poster.isEmpty()) ? item.poster : item.backdrop;
     }
 
+    private int thumbnailWidth() {
+        return Math.max(96, Math.min(342, Math.round(getWidth() * .305f)));
+    }
+
     private void requestBitmapIfNeeded(final String url) {
-        if (url == null || url.isEmpty() || slotBitmaps.containsKey(url)) {
-            return;
-        }
-        Bitmap cached = imageLoader.getCachedBitmap(url, 340);
-        if (cached != null) {
-            slotBitmaps.put(url, cached);
-            return;
-        }
-        if (!pendingUrls.add(url)) {
-            return;
-        }
-        imageLoader.loadBitmap(url, 340, new ImageLoader.BitmapCallback() {
-            @Override
-            public void onBitmap(String loadedUrl, Bitmap bitmap) {
-                pendingUrls.remove(loadedUrl);
-                if (bitmap != null && !bitmap.isRecycled()) {
-                    if (slotBitmaps.size() > 220) {
-                        slotBitmaps.clear();
-                    }
-                    slotBitmaps.put(loadedUrl, bitmap);
-                    postInvalidate();
-                }
-            }
+        if (url.isEmpty() || pendingUrls.size() >= 4 || pendingUrls.contains(url)) return;
+        if (imageLoader.getCachedBitmap(url, thumbnailWidth()) != null) return;
+        Long retry = retryAfter.get(url);
+        if (retry != null && SystemClock.uptimeMillis() < retry) return;
+        pendingUrls.add(url);
+        imageLoader.loadBitmap(url, thumbnailWidth(), (loadedUrl, bitmap) -> {
+            pendingUrls.remove(loadedUrl);
+            if (bitmap == null) retryAfter.put(loadedUrl, SystemClock.uptimeMillis() + 30000L);
+            postInvalidateOnAnimation();
         });
     }
 
@@ -427,7 +417,7 @@ public class RoundPosterWellView extends View {
                 if (item == null) {
                     continue;
                 }
-                requestBitmapIfNeeded(bestPosterUrl(item));
+
 
                 float sinT = (float) Math.sin(theta);
                 float cosT = (float) Math.cos(theta);
@@ -456,6 +446,13 @@ public class RoundPosterWellView extends View {
         }
 
         Collections.sort(drawPanels, depthComparator);
+        for (int i = drawPanels.size() - 1; i >= 0 && pendingUrls.size() < 4; i--) {
+            VisiblePanel panel = drawPanels.get(i);
+            if (panel.screenY + panel.halfH > 0 && panel.screenY - panel.halfH < h
+                    && panel.screenX + panel.halfW > 0 && panel.screenX - panel.halfW < w) {
+                requestBitmapIfNeeded(bestPosterUrl(panel.item));
+            }
+        }
 
         for (int i = 0; i < drawPanels.size(); i++) {
             VisiblePanel vp = drawPanels.get(i);
@@ -473,7 +470,7 @@ public class RoundPosterWellView extends View {
             canvas.drawRect(dstRect, cardFillPaint);
 
             String url = bestPosterUrl(vp.item);
-            Bitmap bmp = url.isEmpty() ? null : slotBitmaps.get(url);
+            Bitmap bmp = url.isEmpty() ? null : imageLoader.getCachedBitmap(url, thumbnailWidth());
             if (bmp != null && !bmp.isRecycled()) {
                 int bw = bmp.getWidth();
                 int bh = bmp.getHeight();

@@ -10,16 +10,16 @@ import android.widget.ImageView;
 
 import java.io.ByteArrayOutputStream;
 import java.io.File;
-import java.io.FileOutputStream;
+
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
+
+
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Two-tier memory + disk bitmap loader with downsampling and view-tag safety. */
+/** Memory-only remote bitmap loader with downsampling and view-tag safety. */
 public class ImageLoader {
 
     public interface BitmapCallback {
@@ -29,23 +29,27 @@ public class ImageLoader {
     private static volatile ImageLoader instance;
 
     private final LruCache<String, Bitmap> memoryCache;
-    private final File diskDir;
+    private final ExecutorService wallExecutor = Executors.newFixedThreadPool(4);
     private final ExecutorService executor = Executors.newFixedThreadPool(6);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     private ImageLoader(Context context) {
         int maxKb = (int) (Runtime.getRuntime().maxMemory() / 1024L);
-        int cacheKb = Math.max(4096, maxKb / 7);
+        int cacheKb = Math.max(2048, Math.min(8192, maxKb / 12));
         this.memoryCache = new LruCache<String, Bitmap>(cacheKb) {
             @Override
             protected int sizeOf(String key, Bitmap value) {
-                return value.getByteCount() / 1024;
+                return Math.max(1, (value.getAllocationByteCount() + 1023) / 1024);
             }
         };
-        this.diskDir = new File(context.getApplicationContext().getCacheDir(), "mm_img_cache");
-        if (!diskDir.exists()) {
-            diskDir.mkdirs();
-        }
+        final File legacy = new File(context.getApplicationContext().getCacheDir(), "mm_img_cache");
+        executor.execute(() -> {
+            File[] files = legacy.listFiles();
+            if (files != null) {
+                for (File file : files) if (file.isFile()) file.delete();
+                legacy.delete();
+            }
+        });
     }
 
     public static ImageLoader get(Context context) {
@@ -79,7 +83,7 @@ public class ImageLoader {
         executor.execute(new Runnable() {
             @Override
             public void run() {
-                final Bitmap bmp = fetchOrReadDisk(url, maxWidthPx);
+                final Bitmap bmp = fetchBitmap(url, maxWidthPx, false);
                 if (bmp != null) {
                     memoryCache.put(key, bmp);
                 }
@@ -116,44 +120,29 @@ public class ImageLoader {
             callback.onBitmap(url, mem);
             return;
         }
-        executor.execute(new Runnable() {
+        wallExecutor.execute(new Runnable() {
             @Override
             public void run() {
-                final Bitmap bmp = fetchOrReadDisk(url, maxWidthPx);
+                final Bitmap bmp = fetchBitmap(url, maxWidthPx, true);
                 if (bmp != null) {
                     memoryCache.put(key, bmp);
                 }
                 mainHandler.post(new Runnable() {
                     @Override
                     public void run() {
-                        if (bmp != null && !bmp.isRecycled()) {
-                            callback.onBitmap(url, bmp);
-                        }
+                        callback.onBitmap(url, bmp);
                     }
                 });
             }
         });
     }
 
-    private Bitmap fetchOrReadDisk(String urlString, int maxWidthPx) {
-        String fetchUrl = HttpClient.rewriteKnownOrigin(urlString);
-        File cachedFile = new File(diskDir, hash(fetchUrl));
-        if (cachedFile.exists() && cachedFile.length() > 0) {
-            Bitmap fromDisk = decodeSampledFile(cachedFile, maxWidthPx);
-            if (fromDisk != null) {
-                return fromDisk;
-            }
+    private Bitmap fetchBitmap(String urlString, int maxWidthPx, boolean thumbnail) {
+        String currentUrl = HttpClient.rewriteKnownOrigin(urlString);
+        if (thumbnail && currentUrl.startsWith("https://image.tmdb.org/t/p/")) {
+            String size = maxWidthPx <= 185 ? "w185" : "w342";
+            currentUrl = currentUrl.replaceFirst("/t/p/(original|w[0-9]+)/", "/t/p/" + size + "/");
         }
-        if (!fetchUrl.equals(urlString)) {
-            File legacyFile = new File(diskDir, hash(urlString));
-            if (legacyFile.exists() && legacyFile.length() > 0) {
-                Bitmap fromDisk = decodeSampledFile(legacyFile, maxWidthPx);
-                if (fromDisk != null) {
-                    return fromDisk;
-                }
-            }
-        }
-        String currentUrl = fetchUrl;
         for (int hop = 0; hop <= 5; hop++) {
             HttpURLConnection conn = null;
             try {
@@ -161,6 +150,7 @@ public class ImageLoader {
                 String origin = HttpClient.extractOrigin(currentUrl);
                 conn = (HttpURLConnection) url.openConnection();
                 conn.setInstanceFollowRedirects(false);
+                conn.setUseCaches(false);
                 conn.setConnectTimeout(7000);
                 conn.setReadTimeout(10000);
                 conn.setRequestProperty("User-Agent", HttpClient.USER_AGENT);
@@ -189,6 +179,7 @@ public class ImageLoader {
                 int n;
                 try (InputStream is = conn.getInputStream()) {
                     while ((n = is.read(buf)) != -1) {
+                        if (baos.size() + n > 12 * 1024 * 1024) return null;
                         baos.write(buf, 0, n);
                     }
                 }
@@ -196,12 +187,7 @@ public class ImageLoader {
                 if (raw.length == 0) {
                     return null;
                 }
-                File writeTarget = new File(diskDir, hash(currentUrl));
-                try (FileOutputStream fos = new FileOutputStream(writeTarget)) {
-                    fos.write(raw);
-                } catch (Exception ignored) {
-                }
-                return decodeSampledBytes(raw, maxWidthPx);
+                return decodeSampledBytes(raw, maxWidthPx, thumbnail);
             } catch (Exception ignored) {
                 return null;
             } finally {
@@ -213,26 +199,14 @@ public class ImageLoader {
         return null;
     }
 
-    private static Bitmap decodeSampledFile(File file, int maxWidthPx) {
-        try {
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inJustDecodeBounds = true;
-            BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
-            opts.inSampleSize = computeSampleSize(opts.outWidth, maxWidthPx);
-            opts.inJustDecodeBounds = false;
-            return BitmapFactory.decodeFile(file.getAbsolutePath(), opts);
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private static Bitmap decodeSampledBytes(byte[] data, int maxWidthPx) {
+    private static Bitmap decodeSampledBytes(byte[] data, int maxWidthPx, boolean thumbnail) {
         try {
             BitmapFactory.Options opts = new BitmapFactory.Options();
             opts.inJustDecodeBounds = true;
             BitmapFactory.decodeByteArray(data, 0, data.length, opts);
             opts.inSampleSize = computeSampleSize(opts.outWidth, maxWidthPx);
             opts.inJustDecodeBounds = false;
+            if (thumbnail) opts.inPreferredConfig = Bitmap.Config.RGB_565;
             return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
         } catch (Throwable t) {
             return null;
@@ -249,17 +223,4 @@ public class ImageLoader {
         return Math.max(1, sample);
     }
 
-    private static String hash(String s) {
-        try {
-            MessageDigest md = MessageDigest.getInstance("SHA-256");
-            byte[] digest = md.digest(s.getBytes(StandardCharsets.UTF_8));
-            StringBuilder hex = new StringBuilder(digest.length * 2);
-            for (byte b : digest) {
-                hex.append(String.format("%02x", b & 0xff));
-            }
-            return hex.toString();
-        } catch (Exception e) {
-            return String.valueOf(s.hashCode());
-        }
-    }
 }
