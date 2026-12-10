@@ -158,6 +158,8 @@ public class TitleItem implements Serializable, Cloneable {
             item.rating = "0".equals(rs) ? "" : rs;
         }
         item.quality = obj.optString("quality", "");
+        item.overview = obj.optString("overview", "");
+        item.label = obj.optString("label", "");
         item.poster = fixImageUrl(obj.optString("poster", obj.optString("poster_path", "")), "w500");
         item.backdrop = fixImageUrl(obj.optString("backdrop", obj.optString("backdrop_path", "")), "w780");
         item.season = obj.optInt("season", 0);

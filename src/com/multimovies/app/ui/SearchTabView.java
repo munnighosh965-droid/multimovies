@@ -24,6 +24,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.multimovies.app.R;
+import com.multimovies.app.data.BootstrapCache;
 import com.multimovies.app.data.LibraryStore;
 import com.multimovies.app.model.TitleItem;
 
@@ -387,7 +388,14 @@ public class SearchTabView extends FrameLayout
         final int scopeSnapshot = searchScope;
         sectionHeading.setText("Smart Suggestions");
         emptyText.setVisibility(View.GONE);
-        progressBar.setVisibility(View.VISIBLE);
+        final List<TitleItem> starter = BootstrapCache.loadSuggestions(getContext(), scopeSnapshot);
+        final boolean hasStarter = !starter.isEmpty();
+        if (hasStarter) {
+            progressBar.setVisibility(View.GONE);
+            renderGrid(starter, "", scopeSnapshot == SCOPE_ALL);
+        } else {
+            progressBar.setVisibility(View.VISIBLE);
+        }
         final List<TitleItem> hist = store.getHistory();
 
         if (scopeSnapshot != SCOPE_ALL) {
@@ -406,8 +414,12 @@ public class SearchTabView extends FrameLayout
                 @Override
                 public void onComplete(List<TitleItem> results, String error) {
                     progressBar.setVisibility(View.GONE);
-                    renderGrid(results != null ? results : new ArrayList<TitleItem>(),
-                            "Start typing to search all 3 sources.", false);
+                    if (results != null && !results.isEmpty()) {
+                        renderGrid(results, "Start typing to search all 3 sources.", false);
+                    } else if (!hasStarter) {
+                        renderGrid(new ArrayList<TitleItem>(),
+                                "Start typing to search all 3 sources.", false);
+                    }
                 }
             });
             return;
@@ -455,9 +467,14 @@ public class SearchTabView extends FrameLayout
 
     private void renderMergedSuggestions(List<List<TitleItem>> lists, boolean allFinished) {
         List<TitleItem> combined = interleaveLists(lists, 36);
-        if (!combined.isEmpty() || allFinished) {
+        if (!combined.isEmpty()) {
             progressBar.setVisibility(View.GONE);
             renderGrid(combined, "Start typing to search Multimovie.", true);
+        } else if (allFinished && currentItems.isEmpty()) {
+            progressBar.setVisibility(View.GONE);
+            renderGrid(combined, "Start typing to search Multimovie.", true);
+        } else if (allFinished) {
+            progressBar.setVisibility(View.GONE);
         }
     }
 
@@ -510,17 +527,18 @@ public class SearchTabView extends FrameLayout
 
         emptyText.setVisibility(View.GONE);
 
-        // Provide instant optimistic matches from cached home/catalog while live search runs.
+        // Provide instant optimistic matches from cached home/catalog + bundled starter while live search runs.
         List<TitleItem> cachedMn = wantMn
                 ? store.getMovieNationApi().searchCachedCatalog(cleanQuery)
                 : new ArrayList<TitleItem>();
         List<TitleItem> cachedHdp = wantHdp
                 ? store.getHdPlay4uApi().searchCachedCatalog(cleanQuery)
                 : new ArrayList<TitleItem>();
-        if (!cachedMn.isEmpty() || !cachedHdp.isEmpty()) {
+        List<TitleItem> starterMatches = BootstrapCache.searchStarter(getContext(), cleanQuery, searchScope);
+        if (!cachedMn.isEmpty() || !cachedHdp.isEmpty() || !starterMatches.isEmpty()) {
             lastMnResults = cachedMn;
             lastHdpResults = cachedHdp;
-            List<TitleItem> warm = interleaveLists(Arrays.asList(cachedMn, cachedHdp), 50);
+            List<TitleItem> warm = interleaveLists(Arrays.asList(cachedMn, cachedHdp, starterMatches), 50);
             sectionHeading.setText("Searching \"" + cleanQuery + "\"…");
             progressBar.setVisibility(View.GONE);
             renderGrid(rankItems(cleanQuery, warm), "", searchScope == SCOPE_ALL);

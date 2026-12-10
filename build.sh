@@ -21,10 +21,15 @@ echo "[2/6] compiling resources"
 aapt2 compile --dir res -o "$BUILD/compiled/res.zip"
 
 echo "[3/6] linking resources"
+AAPT_ASSET_ARGS=()
+if [ -d assets ]; then
+    AAPT_ASSET_ARGS=(-A assets)
+fi
 aapt2 link -o "$BUILD/base.apk" \
     -I "$ANDROID_JAR" \
     --manifest AndroidManifest.xml \
     -R "$BUILD/compiled/res.zip" \
+    "${AAPT_ASSET_ARGS[@]}" \
     --java "$BUILD/gen" \
     --min-sdk-version 21 \
     --target-sdk-version 29 \

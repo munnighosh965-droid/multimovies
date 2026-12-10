@@ -1,6 +1,7 @@
 package com.multimovies.app.net;
 
 import android.content.Context;
+import android.content.res.AssetManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.os.Handler;
@@ -102,10 +103,12 @@ public class ImageLoader {
     private final AtomicInteger pendingDiskWrites = new AtomicInteger(0);
     private final AtomicLong seqGen = new AtomicLong(0L);
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final AssetManager assetManager;
     private final File diskDir;
 
     private ImageLoader(Context context) {
         Context appCtx = context.getApplicationContext();
+        this.assetManager = appCtx.getAssets();
         int maxKb = (int) (Runtime.getRuntime().maxMemory() / 1024L);
         int cacheKb = Math.max(8192, Math.min(48 * 1024, maxKb / 5));
         this.memoryCache = new LruCache<String, Bitmap>(cacheKb) {
@@ -323,10 +326,22 @@ public class ImageLoader {
 
     private Bitmap loadFromDiskOrNetwork(String key, String remote, String fallbackUrl,
                                          int maxWidthPx, boolean preferRgb565) {
-        File diskFile = new File(diskDir, hashKey(key));
+        String fileHash = hashKey(key);
+        File diskFile = new File(diskDir, fileHash);
         byte[] diskBytes = readDiskBytes(diskFile);
         if (diskBytes != null) {
             Bitmap decoded = decodeSampledBytes(diskBytes, maxWidthPx, preferRgb565);
+            if (decoded != null) {
+                return decoded;
+            }
+        }
+
+        byte[] assetBytes = readAssetBytes("posters/" + fileHash);
+        if (assetBytes == null && fallbackUrl != null && !fallbackUrl.equals(remote)) {
+            assetBytes = readAssetBytes("posters/" + hashKey(fallbackUrl + "#" + maxWidthPx));
+        }
+        if (assetBytes != null) {
+            Bitmap decoded = decodeSampledBytes(assetBytes, maxWidthPx, preferRgb565);
             if (decoded != null) {
                 return decoded;
             }
@@ -345,6 +360,29 @@ public class ImageLoader {
             enqueueDiskWrite(diskFile, netBytes);
         }
         return decoded;
+    }
+
+    private byte[] readAssetBytes(String assetPath) {
+        try (InputStream is = assetManager.open(assetPath)) {
+            return readStreamBytes(is, 32768);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static byte[] readStreamBytes(InputStream is, int initialCapacity) throws java.io.IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream(
+                initialCapacity > 0 ? initialCapacity : 24576);
+        byte[] buf = new byte[16384];
+        int n;
+        while ((n = is.read(buf)) != -1) {
+            if (baos.size() + n > 12 * 1024 * 1024) {
+                return null;
+            }
+            baos.write(buf, 0, n);
+        }
+        byte[] raw = baos.toByteArray();
+        return raw.length == 0 ? null : raw;
     }
 
     private byte[] fetchBytes(String urlString) {
@@ -384,20 +422,9 @@ public class ImageLoader {
                 if (expectedLen > 12 * 1024 * 1024) {
                     return null;
                 }
-                ByteArrayOutputStream baos = new ByteArrayOutputStream(
-                        expectedLen > 0 ? expectedLen : 24576);
-                byte[] buf = new byte[16384];
-                int n;
                 try (InputStream is = conn.getInputStream()) {
-                    while ((n = is.read(buf)) != -1) {
-                        if (baos.size() + n > 12 * 1024 * 1024) {
-                            return null;
-                        }
-                        baos.write(buf, 0, n);
-                    }
+                    return readStreamBytes(is, expectedLen);
                 }
-                byte[] raw = baos.toByteArray();
-                return raw.length == 0 ? null : raw;
             } catch (Exception ignored) {
                 return null;
             } finally {

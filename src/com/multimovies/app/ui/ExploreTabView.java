@@ -9,6 +9,7 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 
+import com.multimovies.app.data.BootstrapCache;
 import com.multimovies.app.data.LibraryStore;
 import com.multimovies.app.model.CatalogPage;
 import com.multimovies.app.model.TitleItem;
@@ -153,16 +154,34 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
             seenKeys.clear();
             catalog = new com.multimovies.app.model.SourceCatalog();
             rotundaView.clearAll();
-            fetchInitialFast();
+            boolean hasStarter = false;
+            if ("/catalog".equals(mmPath) && "/".equals(mnPath) && "/".equals(hdpPath)) {
+                List<TitleItem> starter = BootstrapCache.loadExploreStarter(getContext());
+                int addedCount = 0;
+                for (TitleItem it : starter) {
+                    if (isUniqueAndValid(it)) {
+                        catalog.add(it);
+                        addedCount++;
+                    }
+                }
+                if (addedCount > 0) {
+                    hasStarter = true;
+                    progressBar.setVisibility(View.GONE);
+                    rotundaView.setCatalog(catalog.results());
+                    preloadPosters(starter, 36,
+                            isShown() ? ImageLoader.PRIORITY_VISIBLE : ImageLoader.PRIORITY_PREFETCH);
+                }
+            }
+            fetchInitialFast(hasStarter);
             return;
         }
         fetchNextBatch(false, 2);
     }
 
-    private void fetchInitialFast() {
+    private void fetchInitialFast(boolean hasStarter) {
         final int token = loadToken;
         isLoading = true;
-        progressBar.setVisibility(View.VISIBLE);
+        progressBar.setVisibility(hasStarter ? View.GONE : View.VISIBLE);
 
         final String mmPath = activeMmPath;
         final String mnPath = activeMnPath;

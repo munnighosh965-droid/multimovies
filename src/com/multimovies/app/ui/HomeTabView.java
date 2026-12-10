@@ -19,6 +19,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 import com.multimovies.app.R;
+import com.multimovies.app.data.BootstrapCache;
 import com.multimovies.app.data.LibraryStore;
 import com.multimovies.app.model.HomeFeed;
 import com.multimovies.app.model.TitleItem;
@@ -146,12 +147,29 @@ public class HomeTabView extends FrameLayout
     private int feedRequest;
 
     public void loadFeed() {
-        loadingSpinner.setVisibility(feed == null ? View.VISIBLE : View.GONE);
         errorBox.setVisibility(View.GONE);
         final List<TitleItem> history = store.getHistory();
         final String activeSrc = store.getActiveSource();
         final int request = ++feedRequest;
         final HomeFeed[] feeds = new HomeFeed[3];
+        if (feed == null) {
+            HomeFeed[] boot = BootstrapCache.loadHomeFeeds(getContext());
+            boolean hasBoot = false;
+            for (int i = 0; i < feeds.length; i++) {
+                if (boot[i] != null) {
+                    feeds[i] = boot[i];
+                    hasBoot = true;
+                }
+            }
+            if (hasBoot) {
+                feed = mergedHome(feeds, activeSrc);
+                heroSlides = feed.heroSlides;
+                preloadHomeArtwork(feed);
+                loadingSpinner.setVisibility(View.GONE);
+                renderFeed();
+            }
+        }
+        loadingSpinner.setVisibility(feed == null ? View.VISIBLE : View.GONE);
         final int[] finished = {0};
         for (int i = 0; i < feeds.length; i++) {
             final int index = i;
@@ -226,7 +244,8 @@ public class HomeTabView extends FrameLayout
 
         if (!heroSlides.isEmpty()) {
             rootList.addView(buildHeroSection());
-            showHeroSlide(0);
+            int keepIdx = (heroIndex >= 0 && heroIndex < heroSlides.size()) ? heroIndex : 0;
+            showHeroSlide(keepIdx);
             if (heroSlides.size() > 1) {
                 handler.postDelayed(heroAutoTask, 5500L);
             }
