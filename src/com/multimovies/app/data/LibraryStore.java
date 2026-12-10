@@ -140,7 +140,7 @@ public class LibraryStore {
     }
 
     public String getActiveSource() {
-        String raw = prefs.getString(KEY_ACTIVE_SOURCE, SOURCE_MULTIMOVIES);
+        String raw = prefs.getString(KEY_ACTIVE_SOURCE, SOURCE_HDPLAY4U);
         if ("hdhub4u".equals(raw)) {
             return SOURCE_MOVIENATION;
         }
