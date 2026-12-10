@@ -15,6 +15,7 @@ import android.graphics.RectF;
 import android.graphics.Shader;
 import android.os.SystemClock;
 import android.view.MotionEvent;
+import android.view.ScaleGestureDetector;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewParent;
@@ -57,6 +58,9 @@ public class RoundPosterWellView extends View {
 
     private final ImageLoader imageLoader;
     private final int touchSlop;
+    private final ScaleGestureDetector scaleDetector;
+    private float zoom = 1f;
+    private boolean multiTouch;
 
     private final List<TitleItem> catalogItems = new ArrayList<TitleItem>();
     private final Map<Long, Integer> cellToCatalogIdx = new HashMap<Long, Integer>();
@@ -110,7 +114,21 @@ public class RoundPosterWellView extends View {
         this.imageLoader = ImageLoader.get(context);
         this.touchSlop = ViewConfiguration.get(context).getScaledTouchSlop();
         setLayerType(LAYER_TYPE_HARDWARE, null);
+        scaleDetector = new ScaleGestureDetector(context, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override
+            public boolean onScale(ScaleGestureDetector detector) {
+                zoomBy(detector.getScaleFactor());
+                return true;
+            }
+        });
+        scaleDetector.setQuickScaleEnabled(false);
         initPaints(context);
+    }
+
+    public void zoomBy(float factor) {
+        zoom = Math.max(.65f, Math.min(2f, zoom * factor));
+        velCol = velRow = 0f;
+        invalidate();
     }
 
     private void initPaints(Context ctx) {
@@ -243,6 +261,13 @@ public class RoundPosterWellView extends View {
         if (catalogItems.isEmpty()) {
             return super.onTouchEvent(ev);
         }
+        scaleDetector.onTouchEvent(ev);
+        if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) multiTouch = false;
+        if (ev.getPointerCount() > 1) {
+            multiTouch = true;
+            isDragging = true;
+            velCol = velRow = 0f;
+        }
         switch (ev.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 touchDown = true;
@@ -259,6 +284,7 @@ public class RoundPosterWellView extends View {
                 return true;
 
             case MotionEvent.ACTION_MOVE:
+                if (multiTouch) return true;
                 float dxTotal = ev.getX() - downX;
                 float dyTotal = ev.getY() - downY;
                 if (!isDragging && Math.hypot(dxTotal, dyTotal) > touchSlop * 1.15f) {
@@ -271,8 +297,8 @@ public class RoundPosterWellView extends View {
 
                 float w = Math.max(1f, getWidth());
                 float h = Math.max(1f, getHeight());
-                float colStep = -(stepDx / (w * 0.30f));
-                float rowStep = -(stepDy / (h * 0.24f));
+                float colStep = -(stepDx / (w * 0.30f * zoom));
+                float rowStep = -(stepDy / (h * 0.24f * zoom));
                 scrollCol += colStep;
                 scrollRow += rowStep;
                 velCol = colStep * 0.72f;
@@ -392,7 +418,7 @@ public class RoundPosterWellView extends View {
         float cx = w * 0.5f;
         float cy = h * 0.49f;
         float rx = w * 0.72f;
-        float baseCardW = w * 0.305f;
+        float baseCardW = w * 0.305f * zoom;
         float baseCardH = baseCardW * 1.46f;
         float rowGap = baseCardH * 1.11f;
         float cornerRadius = GlassStyle.dp(getContext(), 12);
@@ -400,15 +426,16 @@ public class RoundPosterWellView extends View {
         int centerCol = Math.round(scrollCol);
         int centerRow = Math.round(scrollRow);
         int rowSpan = Math.max(2, (int) Math.ceil((h * 0.65f) / Math.max(1f, rowGap)) + 1);
+        int colSpan = (int) Math.ceil(1.38f / (STEP_THETA * zoom)) + 1;
         drawPanels.clear();
 
         for (int r = centerRow - rowSpan; r <= centerRow + rowSpan; r++) {
             float stagger = ((r & 1) != 0) ? 0.5f : 0f;
             float relRow = r - scrollRow;
 
-            for (int c = centerCol - 3; c <= centerCol + 3; c++) {
+            for (int c = centerCol - colSpan; c <= centerCol + colSpan; c++) {
                 float relCol = (c + stagger) - scrollCol;
-                float theta = relCol * STEP_THETA;
+                float theta = relCol * STEP_THETA * zoom;
                 if (Math.abs(theta) > 1.38f) {
                     continue;
                 }

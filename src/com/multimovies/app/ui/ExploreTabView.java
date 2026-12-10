@@ -8,6 +8,8 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.ProgressBar;
+import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import com.multimovies.app.data.LibraryStore;
 import com.multimovies.app.model.CatalogPage;
@@ -113,10 +115,33 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
         addView(rotundaView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        LinearLayout zoomControls = new LinearLayout(ctx);
+        zoomControls.setBackground(GlassStyle.glassPanel(ctx, 24, 0xDA151923, 0x66FFFFFF));
+        addZoomButton(zoomControls, "−", "Zoom out", 0.8f);
+        addZoomButton(zoomControls, "+", "Zoom in", 1.25f);
+        FrameLayout.LayoutParams position = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.END);
+        position.topMargin = GlassStyle.statusBarHeight(ctx) + GlassStyle.dp(ctx, 8);
+        position.rightMargin = GlassStyle.dp(ctx, 12);
+        addView(zoomControls, position);
+
         progressBar = new ProgressBar(ctx);
         progressBar.setVisibility(View.GONE);
         addView(progressBar, new FrameLayout.LayoutParams(
                 GlassStyle.dp(ctx, 36), GlassStyle.dp(ctx, 36), Gravity.CENTER));
+    }
+
+    private void addZoomButton(LinearLayout controls, String symbol, String label, float factor) {
+        TextView button = new TextView(getContext());
+        button.setText(symbol);
+        button.setTextSize(23);
+        button.setTextColor(android.graphics.Color.WHITE);
+        button.setGravity(Gravity.CENTER);
+        button.setContentDescription(label);
+        button.setFocusable(true);
+        button.setOnClickListener(v -> rotundaView.zoomBy(factor));
+        int size = GlassStyle.dp(getContext(), 48);
+        controls.addView(button, new LinearLayout.LayoutParams(size, size));
     }
 
     /** External navigation entrypoint when HomeTabView network/shelf cards open Explore (keeps all three sources merged). */
