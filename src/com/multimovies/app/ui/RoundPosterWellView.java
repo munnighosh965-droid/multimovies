@@ -140,7 +140,8 @@ public class RoundPosterWellView extends View {
         invalidate();
     }
 
-    public void appendItems(List<TitleItem> freshItems) {
+    public void setCatalog(List<TitleItem> freshItems) {
+        catalogItems.clear();
         if (freshItems == null || freshItems.isEmpty()) {
             return;
         }

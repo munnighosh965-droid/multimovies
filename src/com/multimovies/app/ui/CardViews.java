@@ -78,11 +78,11 @@ public final class CardViews {
         artBox.addView(fade, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, GlassStyle.dp(ctx, 56), Gravity.BOTTOM));
 
-        if (showSourceBadge) {
+        if (showSourceBadge || item.sourceOptions != null) {
             TextView srcBadge = new TextView(ctx);
             boolean isMn = item.isMovieNation();
             boolean isHdp = item.isHdPlay4u();
-            srcBadge.setText(isMn ? "MovieNation" : (isHdp ? "HDPlay4u" : "MultiMovies"));
+            srcBadge.setText((item.sourceOptions != null && item.sourceOptions.size() > 1 ? "Pick · " : "") + item.sourceName());
             srcBadge.setTextColor(Color.WHITE);
             srcBadge.setTextSize(9.5f);
             srcBadge.setTypeface(Typeface.DEFAULT_BOLD);

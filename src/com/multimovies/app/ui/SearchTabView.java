@@ -759,25 +759,8 @@ public class SearchTabView extends FrameLayout
     }
 
     private static List<TitleItem> interleaveLists(List<List<TitleItem>> lists, int cap) {
-        List<TitleItem> out = new ArrayList<TitleItem>();
-        int idx = 0;
-        while (out.size() < cap) {
-            boolean progressed = false;
-            for (List<TitleItem> list : lists) {
-                if (list != null && idx < list.size()) {
-                    out.add(list.get(idx));
-                    progressed = true;
-                    if (out.size() >= cap) {
-                        break;
-                    }
-                }
-            }
-            if (!progressed) {
-                break;
-            }
-            idx++;
-        }
-        return out;
+        List<TitleItem> merged = com.multimovies.app.model.SourceCatalog.merge(lists);
+        return merged.subList(0, Math.min(merged.size(), cap));
     }
 
     private static List<TitleItem> rankItems(final String query, List<TitleItem> src) {

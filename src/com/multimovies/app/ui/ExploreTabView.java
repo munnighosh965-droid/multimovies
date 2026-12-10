@@ -80,7 +80,7 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
     private int loadToken = 0;
 
     private final Set<String> seenKeys = new HashSet<String>();
-    private final Set<String> seenTitles = new HashSet<String>();
+    private com.multimovies.app.model.SourceCatalog catalog = new com.multimovies.app.model.SourceCatalog();
     private RoundPosterWellView rotundaView;
     private ProgressBar progressBar;
 
@@ -153,7 +153,7 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
             mnHasNext = activeMnPath != null;
             hdpHasNext = activeHdpPath != null;
             seenKeys.clear();
-            seenTitles.clear();
+            catalog = new com.multimovies.app.model.SourceCatalog();
             rotundaView.clearAll();
         }
         fetchNextBatch(reset, 3);
@@ -292,7 +292,8 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
                         }
 
                         List<TitleItem> added = collectInterleavedUnique(mmBatch.items, mnBatch.items, hdpBatch.items);
-                        rotundaView.appendItems(added);
+                        for (TitleItem listing : added) catalog.add(listing);
+                        rotundaView.setCatalog(catalog.results());
                     }
                 });
             }
@@ -335,21 +336,7 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
         if (!seenKeys.add(src + ":" + item.url)) {
             return false;
         }
-        String titleKey = normalizeMergeTitle(item.title);
-        if (!titleKey.isEmpty() && !seenTitles.add(titleKey)) {
-            return false;
-        }
         return true;
-    }
-
-    private static String normalizeMergeTitle(String raw) {
-        if (raw == null) {
-            return "";
-        }
-        return raw.toLowerCase(Locale.US)
-                .replaceAll("\\s*·\\s*season\\s+\\d+", "")
-                .replaceAll("[^a-z0-9]+", "")
-                .trim();
     }
 
     @Override

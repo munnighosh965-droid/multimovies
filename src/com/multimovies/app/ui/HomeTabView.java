@@ -38,7 +38,7 @@ public class HomeTabView extends FrameLayout
 
     private final LibraryStore store;
     private final OnNavigateExploreListener navListener;
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ExecutorService executor = Executors.newFixedThreadPool(3);
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private ScrollView scrollView;
@@ -142,57 +142,75 @@ public class HomeTabView extends FrameLayout
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER));
     }
 
+    private int feedRequest;
+
     public void loadFeed() {
         loadingSpinner.setVisibility(feed == null ? View.VISIBLE : View.GONE);
         errorBox.setVisibility(View.GONE);
         final List<TitleItem> history = store.getHistory();
         final String activeSrc = store.getActiveSource();
-        executor.execute(new Runnable() {
-            @Override
-            public void run() {
+        final int request = ++feedRequest;
+        final HomeFeed[] feeds = new HomeFeed[3];
+        final int[] finished = {0};
+        for (int i = 0; i < feeds.length; i++) {
+            final int index = i;
+            executor.execute(() -> {
+                HomeFeed result = null;
                 try {
-                    HomeFeed primary = null;
-                    try {
-                        primary = store.getHdPlay4uApi().fetchHome();
-                    } catch (Exception unavailable) {
-                        if (LibraryStore.SOURCE_HDPLAY4U.equals(activeSrc)) throw unavailable;
-                    }
-                    HomeFeed selected = primary;
-                    try {
-                        if (LibraryStore.SOURCE_MOVIENATION.equals(activeSrc)) {
-                            selected = store.getMovieNationApi().fetchHome();
-                        } else if (LibraryStore.SOURCE_MULTIMOVIES.equals(activeSrc)) {
-                            selected = store.getApi().fetchHome(history);
-                        }
-                    } catch (Exception unavailable) {
-                        if (primary == null) throw unavailable;
-                    }
-                    final HomeFeed loaded = selected;
-                    final List<TitleItem> featured = primary != null && !primary.heroSlides.isEmpty()
-                            ? primary.heroSlides : loaded.heroSlides;
-                    handler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            loadingSpinner.setVisibility(View.GONE);
-                            if (!activeSrc.equals(store.getActiveSource())) return;
-                            heroSlides = featured;
-                            feed = loaded;
-                            renderFeed();
-                        }
-                    });
-                } catch (Exception e) {
-                    handler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            loadingSpinner.setVisibility(View.GONE);
-                            if (feed == null) {
-                                errorBox.setVisibility(View.VISIBLE);
-                            }
-                        }
-                    });
+                    if (index == 0) result = store.getHdPlay4uApi().fetchHome();
+                    else if (index == 1) result = store.getApi().fetchHome(history);
+                    else result = store.getMovieNationApi().fetchHome();
+                } catch (Exception unavailable) {
+                    // Other providers can still populate Home.
                 }
-            }
-        });
+                final HomeFeed response = result;
+                handler.post(() -> {
+                    if (request != feedRequest) return;
+                    finished[0]++;
+                    feeds[index] = response;
+                    if (response != null) {
+                        feed = mergedHome(feeds, activeSrc);
+                        heroSlides = feed.heroSlides;
+                        loadingSpinner.setVisibility(View.GONE);
+                        renderFeed();
+                    } else if (finished[0] == feeds.length && feed == null) {
+                        loadingSpinner.setVisibility(View.GONE);
+                        errorBox.setVisibility(View.VISIBLE);
+                    }
+                });
+            });
+        }
+    }
+
+    private HomeFeed mergedHome(HomeFeed[] feeds, String activeSource) {
+        HomeFeed combined = new HomeFeed();
+        List<List<TitleItem>> catalogs = new java.util.ArrayList<>();
+        for (HomeFeed provider : feeds) {
+            if (provider == null) continue;
+            List<TitleItem> titles = new java.util.ArrayList<>(provider.heroSlides);
+            for (HomeFeed.Shelf shelf : provider.shelves) titles.addAll(shelf.items);
+            titles.addAll(provider.topMovies);
+            titles.addAll(provider.topSeries);
+            catalogs.add(titles);
+        }
+        HomeFeed.Shelf movies = new HomeFeed.Shelf("ALL SOURCES", "Movies", "/movies");
+        HomeFeed.Shelf series = new HomeFeed.Shelf("ALL SOURCES", "Shows", "/series");
+        for (TitleItem item : com.multimovies.app.model.SourceCatalog.merge(catalogs)) {
+            if (combined.heroSlides.size() < 12) combined.heroSlides.add(item);
+            HomeFeed.Shelf shelf = item.isSeries() ? series : movies;
+            if (shelf.items.size() < 36) shelf.items.add(item);
+        }
+        if (!movies.items.isEmpty()) combined.shelves.add(movies);
+        if (!series.items.isEmpty()) combined.shelves.add(series);
+        int selected = LibraryStore.SOURCE_HDPLAY4U.equals(activeSource) ? 0
+                : LibraryStore.SOURCE_MOVIENATION.equals(activeSource) ? 2 : 1;
+        if (feeds[selected] != null) {
+            combined.networks.addAll(feeds[selected].networks);
+            combined.latestEpisodes.addAll(feeds[selected].latestEpisodes);
+            combined.topMovies.addAll(feeds[selected].topMovies);
+            combined.topSeries.addAll(feeds[selected].topSeries);
+        }
+        return combined;
     }
 
     private void renderFeed() {
@@ -260,7 +278,7 @@ public class HomeTabView extends FrameLayout
 
         // Text-only brand wordmark floating over hero (no bar/box background)
         TextView brandTitle = new TextView(ctx);
-        brandTitle.setText(heroSlides.get(0).isHdPlay4u() ? "HDPlay4u" : store.getActiveSourceLabel());
+        brandTitle.setText("All sources");
         brandTitle.setTextColor(Color.WHITE);
         brandTitle.setTextSize(25);
         brandTitle.setTypeface(Typeface.create(Typeface.SERIF, Typeface.BOLD_ITALIC));
@@ -461,7 +479,7 @@ public class HomeTabView extends FrameLayout
         heroIndex = index;
         TitleItem item = heroSlides.get(index);
         ImageLoader.get(getContext()).load(item.backdrop, heroBackdrop, 960);
-        heroKicker.setText(item.label.isEmpty() ? "FEATURED" : item.label);
+        heroKicker.setText((item.sourceOptions != null && item.sourceOptions.size() > 1 ? "Recommended · " : "") + item.sourceName());
         heroTitle.setText(item.title);
 
         StringBuilder meta = new StringBuilder();
@@ -857,6 +875,7 @@ public class HomeTabView extends FrameLayout
         store.removeListener(this);
         store.removeSourceListener(this);
         handler.removeCallbacksAndMessages(null);
+        feedRequest++;
         executor.shutdownNow();
     }
 }

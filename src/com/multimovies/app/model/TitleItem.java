@@ -6,7 +6,7 @@ import org.json.JSONObject;
 import java.io.Serializable;
 
 /** Movie, series, or continue-watching item used across feeds, detail screens, and library sync. */
-public class TitleItem implements Serializable {
+public class TitleItem implements Serializable, Cloneable {
     public long titleId;
     public String title;
     public String slug;
@@ -41,6 +41,20 @@ public class TitleItem implements Serializable {
         this.label = "";
         this.source = "mm";
         this.episodeTitle = "";
+    }
+
+    public java.util.ArrayList<TitleItem> sourceOptions;
+
+    TitleItem copyForCatalog() {
+        try {
+            return (TitleItem) super.clone();
+        } catch (CloneNotSupportedException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
+    public String sourceName() {
+        return isHdPlay4u() ? "HDPlay4u" : isMovieNation() ? "MovieNation" : "MultiMovies";
     }
 
     public boolean isSeries() {

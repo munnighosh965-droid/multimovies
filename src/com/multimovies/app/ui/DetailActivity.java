@@ -220,6 +220,31 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         body.addView(metaRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
+        if (previewItem != null) {
+            TextView sources = new TextView(this);
+            StringBuilder summary = new StringBuilder();
+            if (previewItem.sourceOptions != null && previewItem.sourceOptions.size() > 1) {
+                summary.append("Recommended · ").append(previewItem.sourceName())
+                        .append("\nHighest listed resolution; HDPlay4u wins ties.");
+                for (TitleItem option : previewItem.sourceOptions) {
+                    TextView choice = new TextView(this);
+                    choice.setText(option.sourceName() + " · " + (option.quality.isEmpty()
+                            ? "Quality unlisted" : option.quality));
+                    choice.setTextColor(Color.WHITE);
+                    choice.setPadding(0, GlassStyle.dp(this, 8), 0, GlassStyle.dp(this, 8));
+                    if (!option.source.equals(previewItem.source)) {
+                        choice.setOnClickListener(v -> CardViews.openDetail(this, option));
+                    }
+                    body.addView(choice);
+                }
+            } else {
+                summary.append("Source · ").append(previewItem.sourceName());
+            }
+            sources.setText(summary.toString());
+            sources.setTextColor(Color.LTGRAY);
+            body.addView(sources, 1);
+        }
+
         // Primary Actions Row
         LinearLayout actions = new LinearLayout(this);
         actions.setOrientation(LinearLayout.HORIZONTAL);
