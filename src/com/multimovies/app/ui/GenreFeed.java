@@ -30,7 +30,7 @@ import java.util.concurrent.Future;
 final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollChangedListener {
     private static final String[][] GENRES = {
         {"All",""}, {"Action","action"}, {"Comedy","comedy"}, {"Horror","horror"},
-        {"18+ · American Pie","american-pie"}, {"Thriller","thriller"}, {"Romance","romance"},
+        {"18+","adult"}, {"Thriller","thriller"}, {"Romance","romance"},
         {"Drama","drama"}, {"Sci-Fi","science-fiction"}, {"Adventure","adventure"},
         {"Animation","animation"}, {"Crime","crime"}, {"Mystery","mystery"},
         {"Fantasy","fantasy"}, {"Family","family"}, {"Documentary","documentary"},
@@ -69,6 +69,7 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
         for(int i=0;i<GENRES.length;i++){
             final int index=i;
             TextView label=text(GENRES[i][0],13);
+            if(home && ("action".equals(GENRES[i][1]) || "comedy".equals(GENRES[i][1]))) label.setVisibility(GONE);
             label.setGravity(Gravity.CENTER);
             label.setPadding(dp(15),0,dp(15),0);
             LayoutParams params=new LayoutParams(LayoutParams.WRAP_CONTENT,dp(48));
@@ -156,12 +157,14 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
         if(disposed||busy||end)return;
         busy=true;error=false;
         final int token=generation, page=next;
-        final String path=path();
+        final String path=path(), term=query;
+        final boolean adult="adult".equals(GENRES[selected][1]);
         footer.setEnabled(false);
         footer.setText("Loading…");
         job=workers.submit(()->{
             try{
-                CatalogPage response=store.getApi().fetchCatalog(path,page);
+                CatalogPage response=adult ? store.getHdPlay4uApi().fetchAdultMovies(page,term)
+                        : store.getApi().fetchCatalog(path,page);
                 main.post(()->accept(token,page,response));
             } catch(Exception unavailable){
                 main.post(()->accept(token,page,null));
@@ -185,13 +188,18 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
             for(TitleItem item:fresh)appended.add(key(item));
             pages.addView(new Page(fresh));
         }
-        next=page+1;
-        end=!result.hasNext||result.items.isEmpty()||result.currentPage<page;
+        boolean adult="adult".equals(GENRES[selected][1]);
+        next=(adult?result.currentPage:page)+1;
+        end=!result.hasNext||(!adult&&result.items.isEmpty())||result.currentPage<page;
         if(end){
             if(loaded.isEmpty()&&(filtered()||seen.isEmpty())){
                 footer.setText("No titles found");
             }else if(loaded.isEmpty())setVisibility(GONE);
             else footer.setVisibility(GONE);
+        }else if(adult&&fresh.isEmpty()){
+            error=true; // Wait for a tap before scanning another batch.
+            footer.setText("No matches on these pages · Check next pages");
+            footer.setEnabled(true);
         }else{
             footer.setText("Load more");
             footer.setEnabled(true);

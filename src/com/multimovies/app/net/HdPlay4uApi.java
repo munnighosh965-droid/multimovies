@@ -221,6 +221,30 @@ public class HdPlay4uApi {
     }
 
     public CatalogPage fetchCatalog(String path, int page) throws IOException {
+        return fetchCatalog(path, page, false);
+    }
+
+    public CatalogPage fetchAdultMovies(int page, String query) throws IOException {
+        String term = query.trim().toLowerCase(Locale.ROOT);
+        CatalogPage result = new CatalogPage();
+        // Bound each search pass even when ratings are sparse or the query is rare.
+        for (int i = 0; i < 3; i++) {
+            if (Thread.currentThread().isInterrupted()) throw new IOException("Cancelled");
+            CatalogPage batch = fetchCatalog("/?type=movie", page + i, true);
+            for (TitleItem item : batch.items) {
+                if ((item.title + " " + item.year).toLowerCase(Locale.ROOT).contains(term)) {
+                    result.items.add(item);
+                }
+            }
+            result.currentPage = batch.currentPage;
+            result.totalPages = batch.totalPages;
+            result.hasNext = batch.hasNext;
+            if (!result.hasNext || !result.items.isEmpty()) break;
+        }
+        return result;
+    }
+
+    private CatalogPage fetchCatalog(String path, int page, boolean adultOnly) throws IOException {
         String base = getBaseUrl();
         int safePage = Math.max(1, page);
         String url = buildPageUrl(base, path, safePage);
@@ -228,11 +252,11 @@ public class HdPlay4uApi {
 
         CatalogPage out = new CatalogPage();
         out.currentPage = safePage;
-        out.items.addAll(parseCards(html, base));
+        out.items.addAll(parseCards(html, base, adultOnly));
         rememberCatalog(out.items);
 
         int maxPage = safePage;
-        Matcher pm = P_PAGE_NUM.matcher(html);
+        Matcher pm = P_PAGE_NUM.matcher(html.replace("&amp;", "&"));
         while (pm.find()) {
             try {
                 int n = Integer.parseInt(pm.group(1));
@@ -244,7 +268,7 @@ public class HdPlay4uApi {
         }
         boolean hasNext = html.contains("rel=\"next\"") || html.contains("page=" + (safePage + 1) + "\"");
         out.totalPages = Math.max(safePage, maxPage);
-        out.hasNext = !out.items.isEmpty() && (safePage < out.totalPages || hasNext);
+        out.hasNext = (adultOnly || !out.items.isEmpty()) && (safePage < out.totalPages || hasNext);
         return out;
     }
 
@@ -622,6 +646,10 @@ public class HdPlay4uApi {
     }
 
     private List<TitleItem> parseCards(String html, String base) {
+        return parseCards(html, base, false);
+    }
+
+    private List<TitleItem> parseCards(String html, String base, boolean adultOnly) {
         List<TitleItem> items = new ArrayList<TitleItem>();
         if (html == null || html.isEmpty()) {
             return items;
@@ -638,6 +666,7 @@ public class HdPlay4uApi {
             String relPath = toRelPath(rawHref);
             if (relPath.isEmpty() || seen.containsKey(relPath)) continue;
             if (!relPath.startsWith("/watch/") && !relPath.startsWith("/series/")) continue;
+            if (adultOnly && (!relPath.startsWith("/watch/") || !inner.contains("badge-age--adult"))) continue;
             seen.put(relPath, true);
 
             String title = "";
