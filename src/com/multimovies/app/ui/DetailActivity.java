@@ -484,7 +484,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         back.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                finish();
+                finishAfterTransition();
             }
         });
         FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(
@@ -492,7 +492,29 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         backLp.setMargins(GlassStyle.dp(this, 14), getStatusBarHeight() + GlassStyle.dp(this, 10), 0, 0);
         root.addView(back, backLp);
 
+        String shared = getIntent().getStringExtra("sharedArtwork");
+        if (shared != null) {
+            ImageView destination = getIntent().getBooleanExtra("wideArtwork", false) ? backdropImg : posterImg;
+            destination.setTransitionName(shared);
+            getWindow().setSharedElementEnterTransition(artworkMotion(330));
+            getWindow().setSharedElementReturnTransition(artworkMotion(245));
+            getWindow().setEnterTransition(new android.transition.Fade(android.transition.Fade.IN)
+                    .setStartDelay(45).setDuration(220));
+            getWindow().setReturnTransition(new android.transition.Fade(android.transition.Fade.OUT)
+                    .setDuration(155));
+            getWindow().setTransitionBackgroundFadeDuration(220);
+        }
         setContentView(root);
+    }
+
+    private static android.transition.Transition artworkMotion(int duration) {
+        android.transition.TransitionSet motion = new android.transition.TransitionSet();
+        motion.addTransition(new android.transition.ChangeBounds());
+        motion.addTransition(new android.transition.ChangeTransform());
+        motion.addTransition(new android.transition.ChangeImageTransform());
+        motion.setDuration(duration);
+        motion.setInterpolator(new android.view.animation.PathInterpolator(.22f, .72f, .18f, 1f));
+        return motion;
     }
 
     private ImageView makeCircleAction(int resId) {

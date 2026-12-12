@@ -30,6 +30,14 @@ public final class CardViews {
         openDetail(ctx,item,false);
     }
     static void openDetail(Context ctx,TitleItem item,boolean play) {
+        launchDetail(ctx,item,play,null,false);
+    }
+
+    static void openArtwork(ImageView art, TitleItem item, boolean wide) {
+        launchDetail(art.getContext(),item,false,art,wide);
+    }
+
+    private static void launchDetail(Context ctx, TitleItem item, boolean play, ImageView art, boolean wide) {
         if (item == null || item.url == null || item.url.isEmpty()) {
             return;
         }
@@ -39,7 +47,28 @@ public final class CardViews {
         intent.putExtra(DetailActivity.EXTRA_SOURCE, item.source != null ? item.source : "mm");
         intent.putExtra(DetailActivity.EXTRA_ITEM, item);
         intent.putExtra("quickPlay",play);
+        if (ctx instanceof android.app.Activity && SpatialMotion.enabled(ctx)) {
+            android.app.Activity from = (android.app.Activity) ctx;
+            if (art != null && art.isShown() && art.isAttachedToWindow() && art.getDrawable() != null
+                    && art.getWidth() > 0 && art.getHeight() > 0
+                    && from.getWindow().hasFeature(android.view.Window.FEATURE_ACTIVITY_TRANSITIONS)) {
+                // Each card gets its own identity, including duplicate titles on different shelves.
+                String name = "art-" + System.identityHashCode(art);
+                art.setTransitionName(name);
+                intent.putExtra("sharedArtwork", name);
+                intent.putExtra("wideArtwork", wide);
+                from.getWindow().setExitTransition(null);
+                from.getWindow().setReenterTransition(null);
+                from.startActivity(intent, android.app.ActivityOptions
+                        .makeSceneTransitionAnimation(from, art, name).toBundle());
+                return;
+            }
+            from.startActivity(intent);
+            from.overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+            return;
+        }
         ctx.startActivity(intent);
+        if (ctx instanceof android.app.Activity) ((android.app.Activity)ctx).overridePendingTransition(0,0);
     }
 
     public static void openUrl(Context ctx, String url, String title, String poster) {
@@ -176,7 +205,7 @@ public final class CardViews {
         card.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openDetail(ctx, item);
+                openArtwork(poster, item, false);
             }
         });
         return card;
@@ -252,7 +281,7 @@ public final class CardViews {
         card.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openDetail(ctx, item);
+                openArtwork(img, item, true);
             }
         });
         return card;

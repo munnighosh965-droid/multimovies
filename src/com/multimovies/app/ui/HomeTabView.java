@@ -389,7 +389,7 @@ public class HomeTabView extends FrameLayout
             @Override
             public void onClick(View v) {
                 if (feed != null && !heroSlides.isEmpty()) {
-                    CardViews.openDetail(ctx, heroSlides.get(heroIndex));
+                    CardViews.openArtwork(heroBackdrop, heroSlides.get(heroIndex), true);
                 }
             }
         });
@@ -432,7 +432,7 @@ public class HomeTabView extends FrameLayout
             @Override
             public void onClick(View v) {
                 if (feed != null && !heroSlides.isEmpty()) {
-                    CardViews.openDetail(ctx, heroSlides.get(heroIndex));
+                    CardViews.openArtwork(heroBackdrop, heroSlides.get(heroIndex), true);
                 }
             }
         });
@@ -870,7 +870,7 @@ public class HomeTabView extends FrameLayout
             row.setOnClickListener(new OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    CardViews.openDetail(ctx, item);
+                    CardViews.openArtwork(thumb, item, false);
                 }
             });
             topListRows.addView(row);
