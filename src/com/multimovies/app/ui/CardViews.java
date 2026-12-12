@@ -109,8 +109,8 @@ public final class CardViews {
         poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
         artBox.addView(poster, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        ImageLoader.get(ctx).load(
-                !item.poster.isEmpty() ? item.poster : item.backdrop, poster, imageWidth);
+        ImageLoader.get(ctx).loadPoster(
+                !item.poster.isEmpty() ? item.poster : item.backdrop, poster, widthPx);
 
         View fade = new View(ctx);
         fade.setBackground(GlassStyle.cardBottomFade(GlassStyle.dp(ctx, 14)));

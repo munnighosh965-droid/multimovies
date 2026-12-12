@@ -551,13 +551,13 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         String poster = !item.poster.isEmpty() ? item.poster : bg;
         ImageLoader images = ImageLoader.get(this);
         if (!poster.equals(lastPoster)) {
-            images.load(poster,posterImg,342);
+            images.loadPoster(poster,posterImg,500);
             lastPoster=poster;
         }
         if (!bg.equals(lastBackdrop)) {
             images.load(bg,ambientBlurImg,342);
             // Portrait-only artwork already has a locally bundled card-sized version.
-            images.load(bg,backdropImg,bg.equals(poster) && images.getCachedBitmap(bg,780)==null ? 342 : 780);
+            images.loadPoster(bg,backdropImg,780);
             lastBackdrop=bg;
         }
         refreshActionButtons();

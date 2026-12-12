@@ -211,6 +211,68 @@ public class ImageLoader {
         });
     }
 
+    // Keep the offline preview on screen until a sharper source is actually ready.
+    public void loadPoster(String url, ImageView view, int displayWidth) {
+        int width = displayWidth > 500 ? 780 : displayWidth > 200 ? 500 : 342;
+        if (url == null || url.isEmpty() || width == 342) {
+            load(url, view, 342);
+            return;
+        }
+        Bitmap full = getCachedBitmap(url, width);
+        if (full != null) {
+            view.setTag(null);
+            view.setImageBitmap(full);
+            return;
+        }
+        Object token = new Object();
+        view.setTag(token);
+        view.setImageBitmap(getCachedBitmap(url, 342));
+        WeakReference<ImageView> ref = new WeakReference<>(view);
+        BitmapCallback show = (ignored, bmp) -> {
+            ImageView target = ref.get();
+            if (target != null && target.getTag() == token && bmp != null && !bmp.isRecycled()) {
+                target.setImageBitmap(bmp);
+            }
+        };
+        if (view.getDrawable() == null) request(url,342,PRIORITY_VISIBLE,show);
+        BitmapCallback upgrade = (ignored, bmp) -> {
+            ImageView current = ref.get();
+            if (current == null || current.getTag() != token || bmp == null || bmp.isRecycled()) return;
+            if (current.getDrawable() == null || bmp.getWidth() >= current.getDrawable().getIntrinsicWidth()) {
+                current.setTag(null);
+                current.setImageBitmap(bmp);
+            }
+        };
+        // Cards are created ahead of the viewport. Defer the larger request until visible.
+        class Upgrade implements Runnable, android.view.ViewTreeObserver.OnScrollChangedListener,
+                android.view.View.OnAttachStateChangeListener {
+            private final android.graphics.Rect bounds = new android.graphics.Rect();
+            @Override public void onViewAttachedToWindow(android.view.View v) {
+                v.getViewTreeObserver().addOnScrollChangedListener(this);
+                onScrollChanged();
+            }
+            @Override public void onViewDetachedFromWindow(android.view.View v) {
+                v.removeCallbacks(this);
+                if (v.getViewTreeObserver().isAlive())
+                    v.getViewTreeObserver().removeOnScrollChangedListener(this);
+            }
+            @Override public void onScrollChanged() {
+                view.removeCallbacks(this);
+                view.postDelayed(this, 180);
+            }
+            @Override public void run() {
+                if (view.getTag() == token && (!view.isShown() || !view.getGlobalVisibleRect(bounds))) return;
+                onViewDetachedFromWindow(view);
+                view.removeOnAttachStateChangeListener(this);
+                if (view.getTag() != token) return;
+                request(url,width,PRIORITY_PRELOAD,upgrade);
+            }
+        }
+        Upgrade task = new Upgrade();
+        view.addOnAttachStateChangeListener(task);
+        if (view.isAttachedToWindow()) task.onViewAttachedToWindow(view);
+    }
+
     public void loadBitmap(String url, int width, BitmapCallback callback) {
         loadBitmapPrioritized(url, width, PRIORITY_VISIBLE, callback);
     }
@@ -283,7 +345,7 @@ public class ImageLoader {
         }
 
         localExecutor.execute(new PriorityTask(priority, seqGen.incrementAndGet(), () -> {
-            boolean compact = bucket > 0 && bucket <= 500;
+            boolean compact = bucket > 0 && bucket < 342;
             Bitmap local = loadLocal(key, remote, url, bucket, compact);
             if (local != null) {
                 finish(key, entryToRun, url, local);
@@ -363,20 +425,25 @@ public class ImageLoader {
     }
 
     // Called only by the local gallery resource interceptor, on a worker thread.
-    public byte[] galleryArtwork(String url) {
+    public byte[] galleryArtwork(String url, int width) {
         if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) return null;
-        String remote = sizedUrl(url, 342);
-        String hash = hashKey(remote + "#342");
+        String remote = sizedUrl(url, width);
+        String hash = hashKey(remote + "#" + width);
         byte[] bytes = readAssetBytes("posters/" + hash);
-        if (bytes == null && !remote.equals(url)) bytes = readAssetBytes("posters/" + hashKey(url + "#342"));
-        if (bytes == null) bytes = readDiskBytes(new File(diskDir, hash));
+        if (bytes == null && !remote.equals(url)) bytes = readAssetBytes("posters/" + hashKey(url + "#" + width));
+        File file = new File(diskDir, hash);
+        if (bytes == null) bytes = readDiskBytes(file);
         if (bytes != null) return bytes;
-        Bitmap bitmap = getCachedBitmap(url, 342);
-        if (bitmap == null) bitmap = download(remote + "#342", remote, url, 342, false);
-        if (bitmap == null) return null;
-        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
-        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out);
-        return out.toByteArray();
+        // Supply the original encoded bytes to WebGL without a second JPEG compression.
+        bytes = fetchBytes(remote);
+        if (bytes == null && width == 342 && !remote.equals(url)) bytes = fetchBytes(url);
+        if (bytes == null) return null;
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.length, bounds);
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || bounds.outWidth > 4096 || bounds.outHeight > 4096) return null;
+        enqueueDiskWrite(file, bytes);
+        return bytes;
     }
 
     private byte[] readAssetBytes(String assetPath) {
@@ -475,7 +542,7 @@ public class ImageLoader {
     private static int computeSampleSize(int width, int maxWidthPx) {
         int sample = 1;
         if (maxWidthPx > 0 && width > maxWidthPx) {
-            while ((width / sample) > maxWidthPx * 1.4f) {
+            while (width / (sample * 2) >= maxWidthPx) {
                 sample *= 2;
             }
         }

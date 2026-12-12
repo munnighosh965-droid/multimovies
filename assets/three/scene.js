@@ -34,6 +34,10 @@ let w,
   ratio,
   slow = 0,
   zoom = 1;
+// Spend pixels on still artwork, with a bounded framebuffer on tablets.
+function sharpRatio() {
+  return Math.min(devicePixelRatio, 3, Math.sqrt(3600000 / (w * h)));
+}
 function resize() {
   w = innerWidth;
   h = innerHeight;
@@ -44,7 +48,7 @@ function resize() {
   camera.position.z = d;
   camera.updateProjectionMatrix();
   camera.updateMatrixWorld();
-  ratio = Math.min(devicePixelRatio, 1.5);
+  ratio = sharpRatio();
   renderer.setPixelRatio(ratio);
   renderer.setSize(w, h, false);
   wake();
@@ -135,12 +139,14 @@ function card(n) {
   }
   return pool[n];
 }
-function request(id) {
-  const entry = {};
+const anisotropy = Math.min(4, renderer.capabilities.getMaxAnisotropy());
+function request(id, width = 342, entry = {}) {
+  entry.requested = width;
+  entry.pending = true;
   cache.set(id, entry);
   inflight++;
   loader.load(
-    '/image?g=' + generation + '&id=' + id,
+    '/image?g=' + generation + '&id=' + id + '&width=' + width,
     (tex) => {
       inflight--;
       if (cache.get(id) !== entry) {
@@ -152,13 +158,20 @@ function request(id) {
       tex.center.set(0.5, 0.5);
       tex.repeat.set(Math.min(1, 2 / (3 * ar)), Math.min(1, 1.5 * ar));
       tex.colorSpace = T.SRGBColorSpace;
-      entry.tex = tex;
+      tex.anisotropy = anisotropy;
+      entry.pending = false;
+      if (entry.tex && entry.tex.image.width >= tex.image.width) tex.dispose();
+      else {
+        entry.tex?.dispose();
+        entry.tex = tex;
+      }
       wake();
     },
     undefined,
     () => {
       inflight--;
-      entry.missing = true;
+      entry.pending = false;
+      entry.missing = !entry.tex;
       wake();
     },
   );
@@ -173,10 +186,13 @@ function render(now) {
   const ms = now - last,
     dt = clamp(ms / 1000, 0.001, 0.05);
   last = now;
-  if (ms < 110 && ms > 25) slow++;
+  const moving = fingers.size || direction || Math.abs(vx) + Math.abs(vy) > .1;
+  if (moving && ms < 110 && ms > 25) slow++;
   else slow = Math.max(0, slow - 1);
-  if (slow > 24 && ratio > 0.85) {
-    ratio = Math.max(0.85, ratio - 0.2);
+  const limit = sharpRatio();
+  const target = !moving ? limit : slow > 12 ? Math.min(limit, 1.5) : ratio;
+  if (target !== ratio) {
+    ratio = target;
     renderer.setPixelRatio(ratio);
     slow = 0;
   }
@@ -251,6 +267,11 @@ function render(now) {
       cache.set(id, entry);
     }
     const map = entry?.tex || null;
+    // Keep previews visible while the most prominent posters resolve at higher quality.
+    if (!moving && painted && map && !entry.pending && inflight < 3 && n < 9) {
+      const desired = size * ratio > 475 ? 780 : size * ratio > 200 ? 500 : 342;
+      if (desired > entry.requested && map.image.width < desired) request(id, desired, entry);
+    }
     if (map) loaded++;
     if (!!m.material.map !== !!map) m.material.needsUpdate = true;
     m.material.map = map;
@@ -273,7 +294,7 @@ function render(now) {
   }
   for (let n = visible.length; n < pool.length; n++) pool[n].visible = false;
   for (const [id, e] of cache) {
-    if (cache.size <= Math.max(48, used.size + 6)) break;
+    if (cache.size <= Math.max(28, used.size + 3)) break;
     if (!used.has(id) && (e.tex || e.missing)) {
       e.tex?.dispose();
       cache.delete(id);

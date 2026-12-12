@@ -213,9 +213,7 @@ public class RoundPosterWellView extends View {
     }
 
     public int getThumbnailWidth() {
-        int w = cachedW > 0 ? cachedW
-                : (getWidth() > 0 ? getWidth() : getResources().getDisplayMetrics().widthPixels);
-        return Math.max(96, Math.min(342, Math.round(w * .305f)));
+        return 342;
     }
 
     private void requestBitmapIfNeeded(final String url, final int thumbWidth, int priority) {
@@ -499,7 +497,10 @@ public class RoundPosterWellView extends View {
             VisiblePanel panel = drawPanels.get(i);
             if (panel.screenY + panel.halfH > 0 && panel.screenY - panel.halfH < h
                     && panel.screenX + panel.halfW > 0 && panel.screenX - panel.halfW < w) {
-                requestBitmapIfNeeded(bestPosterUrl(panel.item), thumbW, ImageLoader.PRIORITY_VISIBLE);
+                String art = bestPosterUrl(panel.item);
+                requestBitmapIfNeeded(art, thumbW, ImageLoader.PRIORITY_VISIBLE);
+                if (cachedW > 1000 && imageLoader.getCachedBitmap(art, thumbW) != null)
+                    requestBitmapIfNeeded(art, 500, ImageLoader.PRIORITY_PRELOAD);
             }
         }
         // Priority 2: Adjacent off-screen ring panels ready before swipe reveals them
@@ -527,7 +528,8 @@ public class RoundPosterWellView extends View {
             canvas.drawRect(dstRect, cardFillPaint);
 
             String url = bestPosterUrl(vp.item);
-            Bitmap bmp = url.isEmpty() ? null : imageLoader.getCachedBitmap(url, thumbW);
+            Bitmap bmp = cachedW > 1000 && !url.isEmpty() ? imageLoader.getCachedBitmap(url, 500) : null;
+            if (bmp == null && !url.isEmpty()) bmp = imageLoader.getCachedBitmap(url, thumbW);
             if (bmp != null && !bmp.isRecycled()) {
                 int bw = bmp.getWidth();
                 int bh = bmp.getHeight();

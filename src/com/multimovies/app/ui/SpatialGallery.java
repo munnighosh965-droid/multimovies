@@ -133,7 +133,9 @@ final class SpatialGallery {
                     List<TitleItem> snapshot=items;
                     if(token==generation && id>=0 && id<snapshot.size()) {
                         TitleItem item=snapshot.get(id);
-                        byte[] data=images.galleryArtwork(item.poster==null||item.poster.isEmpty()?item.backdrop:item.poster);
+                        String size=uri.getQueryParameter("width");
+                        int width="780".equals(size)?780:"500".equals(size)?500:342;
+                        byte[] data=images.galleryArtwork(item.poster==null||item.poster.isEmpty()?item.backdrop:item.poster,width);
                         if(data!=null && data.length>12){
                             String mime=data[0]==(byte)137?"image/png":data[0]=='R'?"image/webp":"image/jpeg";
                             return new WebResourceResponse(mime,null,new ByteArrayInputStream(data));
