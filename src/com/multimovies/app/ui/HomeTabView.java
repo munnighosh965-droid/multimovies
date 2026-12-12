@@ -940,6 +940,16 @@ public class HomeTabView extends FrameLayout
         loadFeed();
     }
 
+    /** Return to the hero without discarding loaded pages or restarting the carousel. */
+    public void returnToTop() {
+        if (SpatialMotion.enabled(getContext())) {
+            scrollView.smoothScrollTo(0, 0);
+        } else {
+            scrollView.fling(0);
+            scrollView.scrollTo(0, 0);
+        }
+    }
+
     public void destroy() {
         heroRequest++;
         genres.destroy();

@@ -138,6 +138,7 @@ public class MainActivity extends Activity {
         navigator.setOnTabListener(new LiquidGlassNavigator.OnTabListener() {
             @Override
             public void onTabSelected(int index) {
+                if (index == TAB_HOME) homeView.returnToTop();
                 switchTab(index);
             }
 

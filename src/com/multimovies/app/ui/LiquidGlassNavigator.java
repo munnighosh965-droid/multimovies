@@ -380,14 +380,15 @@ public class LiquidGlassNavigator extends FrameLayout implements GlassBackdropHo
                 animate().scaleX(1).scaleY(1).setInterpolator(new android.view.animation.OvershootInterpolator(.9f)).setDuration(240).start();
                 isPressedOrDragging = false;
                 externalScrub = false;
-                int target = movedDuringTouch
+                int target = event.getActionMasked() == MotionEvent.ACTION_CANCEL && !movedDuringTouch
+                        ? selectedIndex : movedDuringTouch
                         ? Math.round(targetLensPos)
                         : Math.max(0, Math.min(labels.length - 1, (int) (relX / tabW)));
                 selectedIndex = target;
                 targetLensPos = target;
                 updateForegroundColors();
                 startSpring();
-                if (listener != null) {
+                if (listener != null && (movedDuringTouch || event.getActionMasked() == MotionEvent.ACTION_UP)) {
                     if (movedDuringTouch) {
                         listener.onTabScrubEnd(target);
                     } else {
