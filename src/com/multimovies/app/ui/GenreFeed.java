@@ -60,30 +60,34 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
         this.home=home;
         setOrientation(VERTICAL);
         if(home) setPadding(dp(16),0,dp(16),0);
-        bar=new HorizontalScrollView(context);
-        bar.setHorizontalScrollBarEnabled(false);
-        chips=new LinearLayout(context);
-        chips.setGravity(Gravity.CENTER_VERTICAL);
-        chips.setPadding(home?dp(16):0,dp(8),home?dp(16):0,dp(4));
-        bar.addView(chips);
-        for(int i=0;i<GENRES.length;i++){
-            final int index=i;
-            TextView label=text(GENRES[i][0],13);
-            if(home && ("action".equals(GENRES[i][1]) || "comedy".equals(GENRES[i][1]))) label.setVisibility(GONE);
-            label.setGravity(Gravity.CENTER);
-            label.setPadding(dp(15),0,dp(15),0);
-            LayoutParams params=new LayoutParams(LayoutParams.WRAP_CONTENT,dp(48));
-            params.rightMargin=dp(8);
-            chips.addView(label,params);
-            label.setOnClickListener(v->{
-                if(selected==index) return;
-                selected=index;
-                paintChips();
-                change.run();
-                bar.smoothScrollTo(Math.max(0,v.getLeft()-(bar.getWidth()-v.getWidth())/2),0);
-            });
+        if(home){
+            bar=null;
+            chips=null;
+        }else{
+            bar=new HorizontalScrollView(context);
+            bar.setHorizontalScrollBarEnabled(false);
+            chips=new LinearLayout(context);
+            chips.setGravity(Gravity.CENTER_VERTICAL);
+            chips.setPadding(0,dp(8),0,dp(4));
+            bar.addView(chips);
+            for(int i=0;i<GENRES.length;i++){
+                final int index=i;
+                TextView label=text(GENRES[i][0],13);
+                label.setGravity(Gravity.CENTER);
+                label.setPadding(dp(15),0,dp(15),0);
+                LayoutParams params=new LayoutParams(LayoutParams.WRAP_CONTENT,dp(48));
+                params.rightMargin=dp(8);
+                chips.addView(label,params);
+                label.setOnClickListener(v->{
+                    if(selected==index) return;
+                    selected=index;
+                    paintChips();
+                    change.run();
+                    bar.smoothScrollTo(Math.max(0,v.getLeft()-(bar.getWidth()-v.getWidth())/2),0);
+                });
+            }
+            paintChips();
         }
-        paintChips();
         heading=text("More movies",18);
         heading.setPadding(0,dp(16),0,dp(12));
         addView(heading);

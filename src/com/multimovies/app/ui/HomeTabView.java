@@ -48,17 +48,8 @@ public class HomeTabView extends FrameLayout
     private GenreFeed genres;
     private LinearLayout primarySections;
 
-    private void selectGenre() {
-        genres.reset("");
-        primarySections.setVisibility(genres.filtered()?GONE:VISIBLE);
-        if(genres.filtered())genres.load();
-        else excludeShelves();
-        scrollView.post(()->scrollView.smoothScrollTo(0,Math.max(0,genres.bar.getTop()
-                - GlassStyle.statusBarHeight(getContext())-GlassStyle.dp(getContext(),10))));
-    }
-
     private void excludeShelves(){
-        if(feed!=null && !genres.filtered())
+        if(feed!=null)
             for(HomeFeed.Shelf shelf:feed.shelves) genres.exclude(shelf.items);
     }
     private ProgressBar loadingSpinner;
@@ -113,7 +104,7 @@ public class HomeTabView extends FrameLayout
             if(heroBackdrop!=null)heroBackdrop.setTranslationY(Math.min(scrollView.getScrollY()*.22f,heroBackdrop.getHeight()*.15f));
         });
 
-        genres = new GenreFeed(getContext(),store,true,this::selectGenre);
+        genres = new GenreFeed(getContext(),store,true,null);
         rootList = new LinearLayout(getContext());
         rootList.setOrientation(LinearLayout.VERTICAL);
         rootList.setPadding(0, 0, 0, GlassStyle.dp(getContext(), 108));
@@ -287,10 +278,8 @@ public class HomeTabView extends FrameLayout
             rootList.addView(buildNetworksSection());
         }
 
-        rootList.addView(genres.bar);
         primarySections=new LinearLayout(getContext());
         primarySections.setOrientation(LinearLayout.VERTICAL);
-        primarySections.setVisibility(genres.filtered()?GONE:VISIBLE);
         rootList.addView(primarySections);
         // Continue Watching (Local History)
         continueSection = buildContinueWatchingSection();

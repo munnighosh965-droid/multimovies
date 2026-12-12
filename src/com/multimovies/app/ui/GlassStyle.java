@@ -57,7 +57,7 @@ public final class GlassStyle {
         sheen.setCornerRadius(r);
 
         LayerDrawable layers = new LayerDrawable(new Drawable[]{base, sheen});
-        return wrapRipple(layers, r, 0x36FFFFFF);
+        return new GlassSurface(wrapRipple(layers, r, 0x26FFFFFF), r, ctx.getResources().getDisplayMetrics().density);
     }
 
     public static Drawable glassCircle(Context ctx, int fillColor, int borderColor) {
@@ -69,7 +69,7 @@ public final class GlassStyle {
         GradientDrawable mask = new GradientDrawable();
         mask.setShape(GradientDrawable.OVAL);
         mask.setColor(Color.WHITE);
-        return new RippleDrawable(ColorStateList.valueOf(0x38FFFFFF), base, mask);
+        return new GlassSurface(new RippleDrawable(ColorStateList.valueOf(0x30FFFFFF), base, mask), -1, ctx.getResources().getDisplayMetrics().density);
     }
 
     public static Drawable tintedAccentButton(Context ctx, int radiusDp) {
@@ -79,7 +79,7 @@ public final class GlassStyle {
                 new int[]{0xFFF4253B, 0xFFC8061C});
         grad.setCornerRadius(r);
         grad.setStroke(Math.max(1, dp(ctx, 1)), 0x60FFFFFF);
-        return wrapRipple(grad, r, 0x44FFFFFF);
+        return new GlassSurface(wrapRipple(grad, r, 0x36FFFFFF), r, ctx.getResources().getDisplayMetrics().density);
     }
 
     public static Drawable heroScrimBottom() {

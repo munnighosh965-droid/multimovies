@@ -175,6 +175,7 @@ public final class LiquidGlassEngine {
             "        float luma = dot(glass, float3(0.2126, 0.7152, 0.0722));\n" +
             "        glass = max(mix(float3(luma), glass, uSaturation), 0.0);\n" +
             "    }\n" +
+            "    float3 seen = glass;\n" +
             "    float ny = local.y / halfSize.y;\n" +
             "    float nx = local.x / halfSize.x;\n" +
             "    float top = (1.0 - smoothstep(-0.05, 0.75, ny)) * (1.0 - nx * 0.12) * uTopRefl * 0.6;\n" +
@@ -186,16 +187,23 @@ public final class LiquidGlassEngine {
             "    float down = clamp(dir.y, 0.0, 1.0);\n" +
             "    float innerBand = smoothstep(-bevel * 0.19, -bevel * 0.024, dist);\n" +
             "    glass *= dimSrgb(float3(1.0 - innerBand * (up + left * 0.6 + right * 0.3 + down * 0.15) * uInner * 2.0));\n" +
-            "    float fresnel = pow(clamp(1.0 - normal.z, 0.0, 1.0), 5.5);\n" +
+            "    float fresnel = pow(clamp(1.0 - normal.z, 0.0, 1.0), 6.0);\n" +
             "    float rimW = max(1.5, bevel * 0.055);\n" +
-            "    float rimLine = 1.0 - smoothstep(0.0, rimW * 1.6, abs(dist + rimW * 1.4));\n" +
+            "    float rimLine = 1.0 - smoothstep(0.0, rimW * 1.6, abs(dist + rimW * 1.8));\n" +
             "    float lyNorm = local.y / max(minHalf * 0.6, 12.0);\n" +
             "    float fall = exp(-(lyNorm * lyNorm));\n" +
             "    float studio = right * right * fall * 0.85 + down * down * 0.25 + left * left * 0.55 + up * up * 0.75;\n" +
             "    float lightCos = dot(dir, uLightDir);\n" +
             "    float facing = clamp(lightCos, 0.0, 1.0);\n" +
-            "    float rimDir = mix(studio, facing * facing * 0.9 + 0.2, 0.40);\n" +
-            "    glass += float3(1.0) * (rimLine * rimDir * uRim + fresnel * 0.38 * uRim);\n" +
+            // Directional rim and colour bounce adapted from liquid-glass engine.ts.
+            "    float away = clamp(-lightCos, 0.0, 1.0);\n" +
+            "    float aimed = facing * facing * 0.9 + away * away * 0.55;\n" +
+            "    float rimDir = mix(studio, aimed, 0.4);\n" +
+            "    float seenMax = max(max(seen.r, seen.g), seen.b);\n" +
+            "    float3 bounce = mix(float3(1.0), seen / max(seenMax, 0.001), smoothstep(0.08, 0.5, seenMax) * 0.8);\n" +
+            "    float3 rimCol = mix(float3(1.0), bounce, down * 0.6);\n" +
+            "    rimCol = mix(rimCol, bounce, away * 0.85);\n" +
+            "    glass += rimCol * (rimLine * rimDir + fresnel * mix(right, facing, 0.4) * 0.55) * uRim;\n" +
             "    if (uGlow.w > 0.001) {\n" +
             "        float2 gd = (local - uGlow.xy) / max(uGlow.z, 1.0);\n" +
             "        float glowAt = uGlow.w * exp(-dot(gd, gd));\n" +
