@@ -45,6 +45,22 @@ public class HomeTabView extends FrameLayout
 
     private ScrollView scrollView;
     private LinearLayout rootList;
+    private GenreFeed genres;
+    private LinearLayout primarySections;
+
+    private void selectGenre() {
+        genres.reset("");
+        primarySections.setVisibility(genres.filtered()?GONE:VISIBLE);
+        if(genres.filtered())genres.load();
+        else excludeShelves();
+        scrollView.post(()->scrollView.smoothScrollTo(0,Math.max(0,genres.bar.getTop()
+                - GlassStyle.statusBarHeight(getContext())-GlassStyle.dp(getContext(),10))));
+    }
+
+    private void excludeShelves(){
+        if(feed!=null && !genres.filtered())
+            for(HomeFeed.Shelf shelf:feed.shelves) genres.exclude(shelf.items);
+    }
     private ProgressBar loadingSpinner;
     private LinearLayout errorBox;
     private LinearLayout continueSection;
@@ -53,6 +69,9 @@ public class HomeTabView extends FrameLayout
     private HomeFeed feed;
     private List<TitleItem> heroSlides = java.util.Collections.emptyList();
     private int heroIndex = 0;
+    private FrameLayout heroView;
+    private int heroRequest;
+    private boolean advancing;
     private boolean topShowMovies = true;
 
     private ImageView heroBackdrop;
@@ -68,8 +87,8 @@ public class HomeTabView extends FrameLayout
     private final Runnable heroAutoTask = new Runnable() {
         @Override
         public void run() {
-            if (feed != null && heroSlides.size() > 1) {
-                showHeroSlide((heroIndex + 1) % heroSlides.size());
+            if (feed != null && heroView!=null) {
+                if (!advancing && heroSlides.size()>1) advanceHero(1);
                 handler.postDelayed(this, 5500L);
             }
         }
@@ -94,6 +113,7 @@ public class HomeTabView extends FrameLayout
             if(heroBackdrop!=null)heroBackdrop.setTranslationY(Math.min(scrollView.getScrollY()*.22f,heroBackdrop.getHeight()*.15f));
         });
 
+        genres = new GenreFeed(getContext(),store,true,this::selectGenre);
         rootList = new LinearLayout(getContext());
         rootList.setOrientation(LinearLayout.VERTICAL);
         rootList.setPadding(0, 0, 0, GlassStyle.dp(getContext(), 108));
@@ -164,7 +184,6 @@ public class HomeTabView extends FrameLayout
             }
             if (hasBoot) {
                 feed = mergedHome(feeds, activeSrc);
-                heroSlides = feed.heroSlides;
                 preloadHomeArtwork(feed);
                 loadingSpinner.setVisibility(View.GONE);
                 renderFeed();
@@ -176,7 +195,6 @@ public class HomeTabView extends FrameLayout
         final Runnable refresh = () -> {
             if (request != feedRequest) return;
             feed = mergedHome(feeds, activeSrc);
-            heroSlides = feed.heroSlides;
             preloadHomeArtwork(feed);
             loadingSpinner.setVisibility(View.GONE);
             renderFeed();
@@ -243,19 +261,25 @@ public class HomeTabView extends FrameLayout
     }
 
     private void renderFeed() {
-        handler.removeCallbacks(heroAutoTask);
-        rootList.removeAllViews();
-        if (feed == null) {
-            return;
-        }
-
-        if (!heroSlides.isEmpty()) {
-            rootList.addView(buildHeroSection());
-            int keepIdx = (heroIndex >= 0 && heroIndex < heroSlides.size()) ? heroIndex : 0;
-            showHeroSlide(keepIdx);
-            if (heroSlides.size() > 1) {
-                handler.postDelayed(heroAutoTask, 5500L);
-            }
+        if (feed == null) return;
+        // Provider refreshes replace the shelves, never the active image or its clock.
+        int keep=heroView==null ? 0 : 1;
+        if(rootList.getChildCount()>keep) rootList.removeViews(keep,rootList.getChildCount()-keep);
+        if (heroView==null && !feed.heroSlides.isEmpty()) {
+            heroSlides=feed.heroSlides;
+            heroView=buildHeroSection();
+            rootList.addView(heroView);
+            showHeroSlide(0,null);
+            handler.postDelayed(heroAutoTask,5500L);
+        } else if (heroView!=null && !advancing && !feed.heroSlides.isEmpty()) {
+            TitleItem current=heroSlides.get(heroIndex);
+            List<TitleItem> updated=new ArrayList<>(feed.heroSlides);
+            for(int i=updated.size()-1;i>=0;i--) if(sameHero(updated.get(i),current)) updated.remove(i);
+            if(updated.size()>=12) updated.remove(updated.size()-1);
+            heroIndex=Math.min(heroIndex,updated.size());
+            updated.add(heroIndex,current);
+            heroSlides=updated;
+            drawHeroDots(heroIndex);
         }
 
         // Networks Rail
@@ -263,25 +287,32 @@ public class HomeTabView extends FrameLayout
             rootList.addView(buildNetworksSection());
         }
 
+        rootList.addView(genres.bar);
+        primarySections=new LinearLayout(getContext());
+        primarySections.setOrientation(LinearLayout.VERTICAL);
+        primarySections.setVisibility(genres.filtered()?GONE:VISIBLE);
+        rootList.addView(primarySections);
         // Continue Watching (Local History)
         continueSection = buildContinueWatchingSection();
-        rootList.addView(continueSection);
+        primarySections.addView(continueSection);
         refreshContinueWatching();
 
         // Shelves
         for (HomeFeed.Shelf shelf : feed.shelves) {
-            rootList.addView(buildPosterShelf(shelf));
+            primarySections.addView(buildPosterShelf(shelf));
         }
 
         // Latest Episodes
         if (!feed.latestEpisodes.isEmpty()) {
-            rootList.addView(buildLatestEpisodesSection());
+            primarySections.addView(buildLatestEpisodesSection());
         }
 
         // Top Rated Ranked List
         if (!feed.topMovies.isEmpty() || !feed.topSeries.isEmpty()) {
-            rootList.addView(buildTopRatedSection());
+            primarySections.addView(buildTopRatedSection());
         }
+        excludeShelves();
+        rootList.addView(genres);
     }
 
     private FrameLayout buildHeroSection() {
@@ -419,21 +450,50 @@ public class HomeTabView extends FrameLayout
         return hero;
     }
 
-    private void showHeroSlide(int index) {
-        if (feed == null || heroSlides.isEmpty()) {
-            return;
-        }
-        if(SpatialMotion.enabled(getContext())) {
-            heroBackdrop.animate().cancel();
-            heroBackdrop.setScaleX(1.12f);heroBackdrop.setScaleY(1.12f);
-            heroBackdrop.setRotationY(index<heroIndex?-6:6);
-            heroBackdrop.setAlpha(.6f);
-            heroBackdrop.animate().rotationY(0).alpha(1).scaleX(1.02f).scaleY(1.02f).setDuration(650).start();
-        }
+    private static boolean sameHero(TitleItem a, TitleItem b) {
+        return (a.source.equals(b.source) && a.url.equals(b.url)) ||
+                (a.title.equalsIgnoreCase(b.title) && a.year.equals(b.year)) ||
+                (!a.poster.isEmpty() && a.poster.equals(b.poster));
+    }
+
+    private void advanceHero(int step) {
+        if(step>=heroSlides.size()){advancing=false;return;}
+        int index=(heroIndex+step)%heroSlides.size();
+        TitleItem item=heroSlides.get(index);
+        if(sameHero(item,heroSlides.get(heroIndex))){advanceHero(step+1);return;}
+        String art=item.backdrop==null || item.backdrop.isEmpty()?item.poster:item.backdrop;
+        if(art==null || art.isEmpty()){advanceHero(step+1);return;}
+        advancing=true;
+        int ticket=++heroRequest;
+        ImageLoader loader=ImageLoader.get(getContext());
+        loader.loadBitmap(art,960,(url,bitmap)->{
+            if(ticket!=heroRequest)return;
+            if(bitmap==null || bitmap.isRecycled()){
+                android.graphics.Bitmap fallback=loader.getCachedBitmap(item.poster,342);
+                if(fallback==null){advanceHero(step+1);return;}
+                bitmap=fallback;
+            }
+            advancing=false;
+            showHeroSlide(index,bitmap);
+        });
+    }
+
+    private void showHeroSlide(int index, android.graphics.Bitmap ready) {
         heroIndex = index;
         TitleItem item = heroSlides.get(index);
         ImageLoader loader = ImageLoader.get(getContext());
-        loader.load(item.backdrop == null || item.backdrop.isEmpty() ? item.poster : item.backdrop, heroBackdrop, 960);
+        if(ready==null){
+            loader.load(item.backdrop==null || item.backdrop.isEmpty()?item.poster:item.backdrop,heroBackdrop,960);
+        }else{
+            heroBackdrop.setTag(null);
+            heroBackdrop.setImageBitmap(ready);
+            if(SpatialMotion.enabled(getContext())){
+                heroBackdrop.animate().cancel();
+                heroBackdrop.setScaleX(1.05f);
+                heroBackdrop.setScaleY(1.05f);
+                heroBackdrop.animate().scaleX(1.01f).scaleY(1.01f).setDuration(550).start();
+            }
+        }
         if (heroSlides.size() > 1) {
             List<String> nextHeroUrls = new ArrayList<String>(2);
             for (int step = 1; step <= 2 && step < heroSlides.size(); step++) {
@@ -456,6 +516,10 @@ public class HomeTabView extends FrameLayout
         heroOverview.setText(item.overview);
         refreshHeroSaveIcon(item);
 
+        drawHeroDots(index);
+    }
+
+    private void drawHeroDots(int index) {
         heroDotsRow.removeAllViews();
         for (int i = 0; i < heroSlides.size(); i++) {
             View dot = new View(getContext());
@@ -876,6 +940,11 @@ public class HomeTabView extends FrameLayout
 
     @Override
     public void onSourceChanged(String activeSource) {
+        handler.removeCallbacks(heroAutoTask);
+        heroRequest++;
+        advancing=false;
+        heroView=null;
+        heroSlides=java.util.Collections.emptyList();
         feed = null;
         rootList.removeAllViews();
         scrollView.scrollTo(0, 0);
@@ -883,6 +952,8 @@ public class HomeTabView extends FrameLayout
     }
 
     public void destroy() {
+        heroRequest++;
+        genres.destroy();
         store.removeListener(this);
         store.removeSourceListener(this);
         handler.removeCallbacksAndMessages(null);

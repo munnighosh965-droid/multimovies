@@ -66,6 +66,26 @@ public class SearchTabView extends FrameLayout
     private TextView searchGoBtn;
     private TextView sectionHeading;
     private LinearLayout gridContainer;
+    private GenreFeed genres;
+    private ScrollView resultsScroll;
+
+    private void selectGenre(){
+        if(pendingSearch!=null)handler.removeCallbacks(pendingSearch);
+        pendingSearch=null;
+        ++searchToken;
+        hideKeyboard();
+        String q=searchInput.getText().toString().trim();
+        resultsScroll.scrollTo(0,0);
+        progressBar.setVisibility(GONE);
+        renderGrid(null,"",false);
+        if(genres.filtered()) {
+            activeQuery=q;
+            sectionHeading.setText(genres.label());
+            genres.reset(q);
+            genres.load();
+        } else if(q.isEmpty())loadSuggestions();
+        else runSearch(q);
+    }
     private ProgressBar progressBar;
     private TextView emptyText;
 
@@ -190,6 +210,8 @@ public class SearchTabView extends FrameLayout
         goLp.leftMargin = GlassStyle.dp(ctx, 4);
         searchBar.addView(searchGoBtn, goLp);
         outer.addView(searchBar);
+        genres=new GenreFeed(ctx,store,false,this::selectGenre);
+        outer.addView(genres.bar);
 
         // Header + Surprise Me Row
         LinearLayout subRow = new LinearLayout(ctx);
@@ -219,6 +241,12 @@ public class SearchTabView extends FrameLayout
         surpriseBtn.setOnClickListener(new OnClickListener() {
             @Override
             public void onClick(View v) {
+                if(genres.filtered()){
+                    List<TitleItem> pool=genres.results();
+                    if(pool.isEmpty())Toast.makeText(ctx,"No titles available yet",Toast.LENGTH_SHORT).show();
+                    else SpatialMotion.surprise(SearchTabView.this,pool,pool.get(new Random().nextInt(pool.size())));
+                    return;
+                }
                 surpriseBtn.setEnabled(false);
                 surpriseBtn.setText("Picking…");
                 final List<TitleItem> hist = store.getHistory();
@@ -248,6 +276,7 @@ public class SearchTabView extends FrameLayout
         outer.addView(subRow, srLp);
 
         ScrollView scroll = new ScrollView(ctx);
+        resultsScroll=scroll;
         scroll.setVerticalScrollBarEnabled(false);
 
         LinearLayout inner = new LinearLayout(ctx);
@@ -265,6 +294,7 @@ public class SearchTabView extends FrameLayout
         emptyText.setPadding(0, GlassStyle.dp(ctx, 40), 0, 0);
         emptyText.setVisibility(View.GONE);
         inner.addView(emptyText);
+        inner.addView(genres);
 
         scroll.addView(inner);
         outer.addView(scroll, new LinearLayout.LayoutParams(
@@ -291,6 +321,19 @@ public class SearchTabView extends FrameLayout
                     pendingSearch = null;
                 }
                 ++searchToken;
+                resultsScroll.scrollTo(0,0);
+                genres.reset(q);
+                genres.setVisibility(GONE);
+                if(genres.filtered()){
+                    pendingSearch=()->{
+                        pendingSearch=null;
+                        activeQuery=q;
+                        genres.setVisibility(VISIBLE);
+                        genres.load();
+                    };
+                    handler.postDelayed(pendingSearch,150);
+                    return;
+                }
                 if (q.length() < 2) {
                     progressBar.setVisibility(View.GONE);
                     if (q.isEmpty()) {
@@ -343,6 +386,7 @@ public class SearchTabView extends FrameLayout
     }
 
     private void submitExplicitSearch() {
+        if(genres.filtered()){selectGenre();return;}
         if (pendingSearch != null) {
             handler.removeCallbacks(pendingSearch);
             pendingSearch = null;
@@ -403,6 +447,8 @@ public class SearchTabView extends FrameLayout
     }
 
     private void loadSuggestions() {
+        if(genres.filtered()){selectGenre();return;}
+        genres.reset("");
         final int token = ++searchToken;
         final int scopeSnapshot = searchScope;
         sectionHeading.setText("Smart Suggestions");
@@ -532,6 +578,8 @@ public class SearchTabView extends FrameLayout
         }
         final int token = ++searchToken;
         activeQuery = cleanQuery;
+        genres.reset(cleanQuery);
+        emptyText.setVisibility(GONE);
         lastMmResults = new ArrayList<TitleItem>();
         lastMnResults = new ArrayList<TitleItem>();
         lastHdpResults = new ArrayList<TitleItem>();
@@ -764,13 +812,16 @@ public class SearchTabView extends FrameLayout
     private void renderGrid(List<TitleItem> items, String emptyMsg, boolean showSourceBadge) {
         currentItems.clear();
         if (items != null) {
-            currentItems.addAll(items);
+            for (TitleItem item : items) {
+                if (!genres.alreadyAppended(item)) currentItems.add(item);
+            }
         }
+        items = currentItems;
         currentEmptyMsg = emptyMsg;
         gridContainer.removeAllViews();
         Context ctx = getContext();
-        if (items == null || items.isEmpty()) {
-            if (emptyMsg != null && !emptyMsg.isEmpty()) {
+        if (items.isEmpty()) {
+            if (genres.results().isEmpty() && emptyMsg != null && !emptyMsg.isEmpty()) {
                 emptyText.setText(emptyMsg);
                 emptyText.setVisibility(View.VISIBLE);
             } else {
@@ -780,6 +831,7 @@ public class SearchTabView extends FrameLayout
         }
         emptyText.setVisibility(View.GONE);
 
+        genres.exclude(items);
         gridContainer.addView(new PosterGrid(ctx, items, store, showSourceBadge));
     }
 
@@ -801,6 +853,7 @@ public class SearchTabView extends FrameLayout
     }
 
     public void destroy() {
+        genres.destroy();
         ++searchToken;
         store.removeListener(this);
         store.removeSourceListener(this);
