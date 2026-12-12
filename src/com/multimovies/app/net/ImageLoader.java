@@ -99,6 +99,9 @@ public class ImageLoader {
     private final PriorityBlockingQueue<Runnable> workQueue = new PriorityBlockingQueue<Runnable>();
     private final ThreadPoolExecutor loadExecutor = new ThreadPoolExecutor(
             WORKER_THREADS, WORKER_THREADS, 0L, TimeUnit.MILLISECONDS, workQueue);
+    // Local thumbnails must remain available even when every network worker is busy.
+    private final ThreadPoolExecutor localExecutor = new ThreadPoolExecutor(
+            3, 3, 0L, TimeUnit.MILLISECONDS, new PriorityBlockingQueue<Runnable>());
     private final ExecutorService diskWriter = Executors.newSingleThreadExecutor();
     private final AtomicInteger pendingDiskWrites = new AtomicInteger(0);
     private final AtomicLong seqGen = new AtomicLong(0L);
@@ -279,36 +282,28 @@ public class ImageLoader {
             entryToRun = entryCreated;
         }
 
-        loadExecutor.execute(new PriorityTask(priority, seqGen.incrementAndGet(), new Runnable() {
-            @Override
-            public void run() {
-                boolean preferRgb565 = bucket > 0 && bucket <= 500;
-                Bitmap result = loadFromDiskOrNetwork(key, remote, url, bucket, preferRgb565);
-
-                final List<BitmapCallback> toNotify;
-                synchronized (inFlightLock) {
-                    if (result != null && !result.isRecycled()) {
-                        memoryCache.put(key, result);
-                    }
-                    inFlight.remove(key);
-                    toNotify = entryToRun.callbacks.isEmpty()
-                            ? null
-                            : new ArrayList<BitmapCallback>(entryToRun.callbacks);
-                }
-
-                if (toNotify != null) {
-                    final Bitmap finalBmp = result;
-                    mainHandler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            for (int i = 0; i < toNotify.size(); i++) {
-                                toNotify.get(i).onBitmap(url, finalBmp);
-                            }
-                        }
-                    });
-                }
+        localExecutor.execute(new PriorityTask(priority, seqGen.incrementAndGet(), () -> {
+            boolean compact = bucket > 0 && bucket <= 500;
+            Bitmap local = loadLocal(key, remote, url, bucket, compact);
+            if (local != null) {
+                finish(key, entryToRun, url, local);
+                return;
             }
+            loadExecutor.execute(new PriorityTask(entryToRun.priority.get(), seqGen.incrementAndGet(), () -> {
+                Bitmap downloaded = download(key, remote, url, bucket, compact);
+                finish(key, entryToRun, url, downloaded);
+            }));
         }));
+    }
+
+    private void finish(String key, InFlightEntry entry, String url, Bitmap bitmap) {
+        synchronized (inFlightLock) {
+            if (bitmap != null && !bitmap.isRecycled()) memoryCache.put(key, bitmap);
+            inFlight.remove(key);
+        }
+        if (!entry.callbacks.isEmpty()) mainHandler.post(() -> {
+            for (BitmapCallback callback : entry.callbacks) callback.onBitmap(url, bitmap);
+        });
     }
 
     private void dispatchCallback(final BitmapCallback callback, final String url, final Bitmap bmp) {
@@ -324,7 +319,7 @@ public class ImageLoader {
         }
     }
 
-    private Bitmap loadFromDiskOrNetwork(String key, String remote, String fallbackUrl,
+    private Bitmap loadLocal(String key, String remote, String fallbackUrl,
                                          int maxWidthPx, boolean preferRgb565) {
         String fileHash = hashKey(key);
         File diskFile = new File(diskDir, fileHash);
@@ -347,6 +342,11 @@ public class ImageLoader {
             }
         }
 
+        return null;
+    }
+
+    private Bitmap download(String key, String remote, String fallbackUrl, int maxWidthPx, boolean preferRgb565) {
+        File diskFile = new File(diskDir, hashKey(key));
         byte[] netBytes = fetchBytes(remote);
         if (netBytes == null && !remote.equals(fallbackUrl)) {
             netBytes = fetchBytes(fallbackUrl);
@@ -360,6 +360,23 @@ public class ImageLoader {
             enqueueDiskWrite(diskFile, netBytes);
         }
         return decoded;
+    }
+
+    // Called only by the local gallery resource interceptor, on a worker thread.
+    public byte[] galleryArtwork(String url) {
+        if (url == null || !(url.startsWith("https://") || url.startsWith("http://"))) return null;
+        String remote = sizedUrl(url, 342);
+        String hash = hashKey(remote + "#342");
+        byte[] bytes = readAssetBytes("posters/" + hash);
+        if (bytes == null && !remote.equals(url)) bytes = readAssetBytes("posters/" + hashKey(url + "#342"));
+        if (bytes == null) bytes = readDiskBytes(new File(diskDir, hash));
+        if (bytes != null) return bytes;
+        Bitmap bitmap = getCachedBitmap(url, 342);
+        if (bitmap == null) bitmap = download(remote + "#342", remote, url, 342, false);
+        if (bitmap == null) return null;
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out);
+        return out.toByteArray();
     }
 
     private byte[] readAssetBytes(String assetPath) {

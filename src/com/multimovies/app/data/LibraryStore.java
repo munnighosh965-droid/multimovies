@@ -331,28 +331,25 @@ public class LibraryStore {
         return null;
     }
 
-    public synchronized boolean isInWatchlist(long titleId) {
-        if (titleId <= 0) {
-            return false;
+    // Index each saved list once per preference revision, including cloud updates.
+    private final java.util.Map<String,String> indexedLists = new java.util.HashMap<>();
+    private final java.util.Map<String,java.util.Set<Long>> titleIds = new java.util.HashMap<>();
+    private boolean containsTitle(String key, long id) {
+        if(id<=0) return false;
+        String raw=prefs.getString(key,"[]");
+        if(!raw.equals(indexedLists.get(key))){
+            java.util.Set<Long> ids=new java.util.HashSet<>();
+            for(TitleItem t:readTitleList(key)) ids.add(t.titleId);
+            titleIds.put(key,ids);
+            indexedLists.put(key,raw);
         }
-        for (TitleItem t : readTitleList(KEY_WATCHLIST)) {
-            if (t.titleId == titleId) {
-                return true;
-            }
-        }
-        return false;
+        return titleIds.get(key).contains(id);
     }
-
+    public synchronized boolean isInWatchlist(long titleId) {
+        return containsTitle(KEY_WATCHLIST,titleId);
+    }
     public synchronized boolean isFavorite(long titleId) {
-        if (titleId <= 0) {
-            return false;
-        }
-        for (TitleItem t : readTitleList(KEY_FAVORITES)) {
-            if (t.titleId == titleId) {
-                return true;
-            }
-        }
-        return false;
+        return containsTitle(KEY_FAVORITES,titleId);
     }
 
     public synchronized boolean toggleWatchlist(final TitleItem item) {
@@ -415,9 +412,16 @@ public class LibraryStore {
         return added;
     }
 
+    private String watchedRevision;
+    private JSONObject watchedIndex;
     public synchronized boolean isWatched(long titleId, int season, int episode) {
         String key = watchedKey(titleId, season, episode);
-        return loadWatchedMap().optBoolean(key, false);
+        String raw = prefs.getString(KEY_WATCHED,"{}");
+        if(!raw.equals(watchedRevision)) {
+            watchedIndex=loadWatchedMap();
+            watchedRevision=raw;
+        }
+        return watchedIndex.optBoolean(key, false);
     }
 
     public synchronized boolean toggleWatched(final long titleId, final int season, final int episode) {

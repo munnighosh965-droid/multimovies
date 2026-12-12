@@ -34,6 +34,7 @@ import android.widget.Toast;
 
 import com.multimovies.app.R;
 import com.multimovies.app.data.LibraryStore;
+import com.multimovies.app.data.DetailLoader;
 import com.multimovies.app.model.EpisodeItem;
 import com.multimovies.app.model.ServerSource;
 import com.multimovies.app.model.TitleDetail;
@@ -505,6 +506,7 @@ public class PlayerActivity extends Activity {
     }
 
     private void switchSource(TitleItem option) {
+        DetailLoader.detach(episodeRequest);
         final int request = ++playbackRequest;
         final int season = item.season;
         final int episode = item.episode;
@@ -590,6 +592,7 @@ public class PlayerActivity extends Activity {
         if (nextIdx < 0 || nextIdx >= episodes.size()) {
             return;
         }
+        DetailLoader.detach(episodeRequest);
         final int request = ++playbackRequest;
         final EpisodeItem ep = episodes.get(nextIdx);
         currentEpisodeIndex = nextIdx;
@@ -612,44 +615,21 @@ public class PlayerActivity extends Activity {
         loadingSpinner.setVisibility(View.VISIBLE);
         refreshHeaderLabels();
 
-        bgExecutor.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    final TitleDetail detail;
-                    if (item != null && item.isMovieNation()) {
-                        detail = store.getMovieNationApi().fetchDetail(ep.url);
-                    } else if (item != null && item.isHdPlay4u()) {
-                        detail = store.getHdPlay4uApi().fetchDetail(ep.url, ep.season);
-                    } else {
-                        detail = store.getApi().fetchDetail(ep.url, 0);
-                    }
-                    handler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (request != playbackRequest || isDestroyed()) return;
-                            if (detail != null && !detail.servers.isEmpty()) {
-                                servers = new ArrayList<ServerSource>(detail.servers);
-                                ServerSource pref = store.pickPreferredServer(servers);
-                                currentServerIndex = Math.max(0, servers.indexOf(pref));
-                            }
-                            startCurrentServer();
-                        }
-                    });
-                } catch (Exception e) {
-                    handler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            if (request != playbackRequest || isDestroyed()) return;
-                            loadingSpinner.setVisibility(View.GONE);
-                            Toast.makeText(PlayerActivity.this,
-                                    "Could not load episode servers", Toast.LENGTH_SHORT).show();
-                        }
-                    });
-                }
+        episodeRequest = (result,complete,error)->{
+            if (!complete || request!=playbackRequest || isDestroyed()) return;
+            if (error!=null || result==null || result.servers.isEmpty()){
+                loadingSpinner.setVisibility(View.GONE);
+                Toast.makeText(this,"Could not load episode servers",Toast.LENGTH_SHORT).show();
+                return;
             }
-        });
+            servers = new ArrayList<>(result.servers);
+            currentServerIndex = Math.max(0,servers.indexOf(store.pickPreferredServer(servers)));
+            startCurrentServer();
+        };
+        DetailLoader.request(store,item.source,ep.url,item.isHdPlay4u()?ep.season:0,episodeRequest);
     }
+
+    private DetailLoader.Listener episodeRequest;
 
     private void setHudVisible(boolean visible) {
         isHudVisible = visible;
@@ -740,6 +720,7 @@ public class PlayerActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        DetailLoader.detach(episodeRequest);
         playbackRequest++;
         handler.removeCallbacksAndMessages(null);
         tearDownWebView();

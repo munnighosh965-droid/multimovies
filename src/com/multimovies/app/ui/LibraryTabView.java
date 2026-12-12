@@ -130,6 +130,12 @@ public class LibraryTabView extends FrameLayout
         addView(scroll, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+    }
+
+    private boolean prepared;
+    public void prepare() {
+        if (prepared) return;
+        prepared=true;
         renderAll();
     }
 
@@ -567,40 +573,7 @@ public class LibraryTabView extends FrameLayout
             addEmptyState(emptyMsg);
             return;
         }
-        int screenW = getResources().getDisplayMetrics().widthPixels;
-        int cols = screenW > GlassStyle.dp(ctx, 640) ? 4 : 3;
-        int gap = GlassStyle.dp(ctx, 10);
-        int sidePad = GlassStyle.dp(ctx, 32);
-        int cardW = Math.max(GlassStyle.dp(ctx, 88), (screenW - sidePad - gap * (cols - 1)) / cols);
-        int cardH = (int) (cardW * 1.48f);
-
-        for (int i = 0; i < items.size(); i += cols) {
-            LinearLayout row = new LinearLayout(ctx);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            for (int c = 0; c < cols; c++) {
-                int idx = i + c;
-                if (idx < items.size()) {
-                    LinearLayout card = CardViews.createPosterCard(ctx, items.get(idx), cardW, cardH, store);
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                            cardW, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    if (c < cols - 1) {
-                        lp.rightMargin = gap;
-                    }
-                    row.addView(card, lp);
-                } else {
-                    View spacer = new View(ctx);
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cardW, 1);
-                    if (c < cols - 1) {
-                        lp.rightMargin = gap;
-                    }
-                    row.addView(spacer, lp);
-                }
-            }
-            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rowLp.bottomMargin = GlassStyle.dp(ctx, 14);
-            contentContainer.addView(row, rowLp);
-        }
+        contentContainer.addView(new PosterGrid(ctx, items, store, false));
     }
 
     private void renderHistoryList(List<TitleItem> items) {
@@ -811,7 +784,7 @@ public class LibraryTabView extends FrameLayout
 
     @Override
     public void onLibraryChanged() {
-        renderAll();
+        if (prepared) renderAll();
     }
 
     public void destroy() {

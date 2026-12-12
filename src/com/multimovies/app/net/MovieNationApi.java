@@ -484,7 +484,13 @@ public class MovieNationApi {
         return pool.get(new Random().nextInt(pool.size()));
     }
 
+    public interface MetadataListener { void onMetadata(TitleDetail preview); }
+
     public TitleDetail fetchDetail(String pathOrUrl) throws IOException {
+        return fetchDetail(pathOrUrl, null);
+    }
+
+    public TitleDetail fetchDetail(String pathOrUrl, MetadataListener listener) throws IOException {
         final String base = getBaseUrl();
         final Map<String, String> headers = siteHeadersFor(base);
         String targetUrl = resolveSiteUrl(base, pathOrUrl);
@@ -496,13 +502,6 @@ public class MovieNationApi {
             }
         });
         String html = http.getExternal(targetUrl, headers);
-        StreamConfig cfg;
-        try {
-            cfg = cfgFuture.get();
-        } catch (Exception e) {
-            cfg = getStreamConfig();
-        }
-
         TitleDetail detail = new TitleDetail();
         detail.genres = "";
         detail.runtime = "";
@@ -519,7 +518,8 @@ public class MovieNationApi {
         }
 
         TitleItem item = buildTitleItem(rawH1, toRelPath(targetUrl), poster, base);
-        Matcher rateM = P_IMDB_RATING.matcher(stripTags(html));
+        String plainHtml = stripTags(html);
+        Matcher rateM = P_IMDB_RATING.matcher(plainHtml);
         if (rateM.find()) {
             item.rating = rateM.group(1);
         }
@@ -561,7 +561,6 @@ public class MovieNationApi {
         item.overview = detail.overview;
 
         // Cast
-        String plainHtml = stripTags(html);
         Matcher castM = P_CAST_LINE.matcher(plainHtml);
         if (castM.find()) {
             String[] names = castM.group(1).split(",");
@@ -572,6 +571,8 @@ public class MovieNationApi {
                 }
             }
         }
+
+        if (listener != null) listener.onMetadata(detail.snapshot());
 
         // Scan IMDb ID first, then scan BollyDrive /episodes/<hash> hubs & single /file/<id> links
         // so all remote checks can run concurrently.
@@ -584,17 +585,6 @@ public class MovieNationApi {
             }
         }
         final String finalImdbId = imdbId;
-        final StreamConfig finalCfg = cfg;
-        Future<Boolean> imdbPlayableFut = null;
-        if (finalCfg.imdbEnabled && !finalImdbId.isEmpty()) {
-            imdbPlayableFut = netPool.submit(new Callable<Boolean>() {
-                @Override
-                public Boolean call() {
-                    return checkImdbPlayable(finalCfg.imdbCheckUrl, finalImdbId, base);
-                }
-            });
-        }
-
         Map<String, String> hubLinks = new LinkedHashMap<String, String>(); // quality -> hubUrl
         Map<String, String> normalFileIds = new LinkedHashMap<String, String>();
         Map<String, String> hevcFileIds = new LinkedHashMap<String, String>();
@@ -633,6 +623,33 @@ public class MovieNationApi {
             }
         }
 
+        // Fetch all episode hubs concurrently instead of sequentially.
+        java.util.concurrent.CompletionService<Map.Entry<String,String>> hubs =
+                new java.util.concurrent.ExecutorCompletionService<>(netPool);
+        for (Map.Entry<String, String> entry : hubLinks.entrySet()) {
+            final String quality = entry.getKey(), hubUrl = entry.getValue();
+            hubs.submit(() -> new java.util.AbstractMap.SimpleImmutableEntry<>(
+                    quality, fetchHubHtml(hubUrl, headers)));
+        }
+
+        StreamConfig cfg;
+        try {
+            cfg = cfgFuture.get();
+        } catch (Exception e) {
+            cfg = getStreamConfig();
+        }
+
+        final StreamConfig finalCfg = cfg;
+        Future<Boolean> imdbPlayableFut = null;
+        if (finalCfg.imdbEnabled && !finalImdbId.isEmpty()) {
+            imdbPlayableFut = netPool.submit(new Callable<Boolean>() {
+                @Override
+                public Boolean call() {
+                    return checkImdbPlayable(finalCfg.imdbCheckUrl, finalImdbId, base);
+                }
+            });
+        }
+
         boolean isSeasonPack = item.isSeries() || !hubLinks.isEmpty() || hasSeasonZip;
 
         if (!hubLinks.isEmpty()) {
@@ -641,79 +658,45 @@ public class MovieNationApi {
             detail.currentEpisode = 1;
             detail.seasons.add(new SeasonInfo(seasonNum, "Season " + seasonNum));
 
-            // Fetch all episode hubs concurrently instead of sequentially.
-            Map<String, Future<String>> hubHtmlFutures = new LinkedHashMap<String, Future<String>>();
-            for (final Map.Entry<String, String> entry : hubLinks.entrySet()) {
-                final String hubUrl = entry.getValue();
-                hubHtmlFutures.put(entry.getKey(), netPool.submit(new Callable<String>() {
-                    @Override
-                    public String call() {
-                        return fetchHubHtml(hubUrl, headers);
-                    }
-                }));
-            }
-
             TreeMap<Integer, Map<String, String>> epQualityMap = new TreeMap<Integer, Map<String, String>>();
-            String[] qPriority = {"720", "1080", "480"};
-            for (String q : qPriority) {
-                Future<String> f = hubHtmlFutures.get(q);
-                if (f != null) {
-                    parseEpisodeHubHtml(safeGetStr(f), q, epQualityMap);
+            // Publish a usable episode list as soon as a quality containing E1 arrives.
+            // Slower variants continue loading and replace it with the full server set.
+            boolean early = false;
+            for (int i=0; i<hubLinks.size(); i++) {
+                try {
+                    Map.Entry<String,String> page = hubs.take().get();
+                    parseEpisodeHubHtml(page.getValue(), page.getKey(), epQualityMap);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Episode request interrupted", interrupted);
+                } catch (java.util.concurrent.ExecutionException unavailable) {
+                    continue;
                 }
-            }
-            for (Map.Entry<String, Future<String>> entry : hubHtmlFutures.entrySet()) {
-                String q = entry.getKey();
-                if (!"720".equals(q) && !"1080".equals(q) && !"480".equals(q)) {
-                    parseEpisodeHubHtml(safeGetStr(entry.getValue()), q, epQualityMap);
-                }
-            }
-
-            ServerSource imdbServer = buildImdbServerIfReady(imdbPlayableFut, cfg, imdbId);
-
-            boolean checkedFirstEpR2 = false;
-            boolean firstEpR2Ready = false;
-            for (Map.Entry<Integer, Map<String, String>> entry : epQualityMap.entrySet()) {
-                int epNum = entry.getKey();
-                Map<String, String> qIds = entry.getValue();
-                EpisodeItem ep = new EpisodeItem();
-                ep.season = seasonNum;
-                ep.episode = epNum;
-                ep.name = "Episode " + epNum;
-                ep.url = targetUrl + "#s" + seasonNum + "e" + epNum;
-
-                String query = buildIdsQuery(qIds);
-                ServerSource epR2 = null;
-                if (cfg.r2Enabled && !query.isEmpty()) {
-                    boolean ready = false;
-                    if (!checkedFirstEpR2) {
-                        checkedFirstEpR2 = true;
-                        ready = checkR2Ready(cfg.r2ApiUrl, query, headers);
-                        firstEpR2Ready = ready;
+                if (!early && listener!=null && cfg.r2Enabled && epQualityMap.containsKey(1)) {
+                    TitleDetail preview = detail.snapshot();
+                    populateEpisodes(preview, epQualityMap, seasonNum, targetUrl, cfg, null, false);
+                    if (!preview.episodes.isEmpty() && preview.episodes.get(0).episode==1) {
+                        listener.onMetadata(preview);
+                        early=true;
                     }
-                    epR2 = new ServerSource();
-                    epR2.id = "bd_r2_ep" + epNum;
-                    epR2.name = ready ? "BollyDrive R2 HD" : "BollyDrive R2 Player";
-                    epR2.type = "iframe";
-                    epR2.url = cfg.r2PlayUrl + "?" + query + "&q=auto";
-                    epR2.quality = bestQualityLabel(qIds);
                 }
+            }
 
-                if (epNum == 1 && firstEpR2Ready) {
-                    if (epR2 != null) ep.episodeServers.add(epR2);
-                    if (imdbServer != null) ep.episodeServers.add(imdbServer);
-                } else {
-                    if (imdbServer != null) ep.episodeServers.add(imdbServer);
-                    if (epR2 != null) ep.episodeServers.add(epR2);
-                }
-                if (!ep.episodeServers.isEmpty()) {
-                    detail.episodes.add(ep);
+            // Only the label and preference depend on the first episode readiness probe.
+            // Do not hold back the series while a secondary host checks readiness.
+            String firstQuery = epQualityMap.isEmpty() ? "" : buildIdsQuery(epQualityMap.firstEntry().getValue());
+            Future<Boolean> firstProbe = cfg.r2Enabled && !firstQuery.isEmpty()
+                    ? netPool.submit(() -> checkR2Ready(finalCfg.r2ApiUrl, firstQuery, headers)) : null;
+            ServerSource imdbServer = buildImdbServerIfReady(imdbPlayableFut, cfg, imdbId);
+            boolean firstEpR2Ready = false;
+            if (firstProbe != null) {
+                try {
+                    firstEpR2Ready = Boolean.TRUE.equals(firstProbe.get());
+                } catch (Exception ignored) {
+                    // Retain the normal player URL if the optional probe fails.
                 }
             }
-            if (!detail.episodes.isEmpty()) {
-                detail.servers.addAll(detail.episodes.get(0).episodeServers);
-            } else if (imdbServer != null) {
-                detail.servers.add(imdbServer);
-            }
+            populateEpisodes(detail, epQualityMap, seasonNum, targetUrl, cfg, imdbServer, firstEpR2Ready);
         } else {
             // 2) Movie or Single-File Post: run R2 check in parallel with IMDb check.
             Map<String, String> mergedIds = new LinkedHashMap<String, String>();
@@ -789,6 +772,47 @@ public class MovieNationApi {
         }
 
         return detail;
+    }
+
+    private void populateEpisodes(TitleDetail detail, TreeMap<Integer, Map<String,String>> epQualityMap,
+            int seasonNum, String targetUrl, StreamConfig cfg, ServerSource imdbServer, boolean firstEpR2Ready) {
+        for (Map.Entry<Integer, Map<String, String>> entry : epQualityMap.entrySet()) {
+            int epNum = entry.getKey();
+            Map<String, String> qIds = entry.getValue();
+            EpisodeItem ep = new EpisodeItem();
+            ep.season = seasonNum;
+            ep.episode = epNum;
+            ep.name = "Episode " + epNum;
+            ep.url = targetUrl + "#s" + seasonNum + "e" + epNum;
+
+            String query = buildIdsQuery(qIds);
+            ServerSource epR2 = null;
+            if (cfg.r2Enabled && !query.isEmpty()) {
+                boolean ready = epNum == 1 && firstEpR2Ready;
+                epR2 = new ServerSource();
+                epR2.id = "bd_r2_ep" + epNum;
+                epR2.name = ready ? "BollyDrive R2 HD" : "BollyDrive R2 Player";
+                epR2.type = "iframe";
+                epR2.url = cfg.r2PlayUrl + "?" + query + "&q=auto";
+                epR2.quality = bestQualityLabel(qIds);
+            }
+
+            if (epNum == 1 && firstEpR2Ready) {
+                if (epR2 != null) ep.episodeServers.add(epR2);
+                if (imdbServer != null) ep.episodeServers.add(imdbServer);
+            } else {
+                if (imdbServer != null) ep.episodeServers.add(imdbServer);
+                if (epR2 != null) ep.episodeServers.add(epR2);
+            }
+            if (!ep.episodeServers.isEmpty()) {
+                detail.episodes.add(ep);
+            }
+        }
+        if (!detail.episodes.isEmpty()) {
+            detail.servers.addAll(detail.episodes.get(0).episodeServers);
+        } else if (imdbServer != null) {
+            detail.servers.add(imdbServer);
+        }
     }
 
     private ServerSource buildImdbServerIfReady(Future<Boolean> fut, StreamConfig cfg, String imdbId) {

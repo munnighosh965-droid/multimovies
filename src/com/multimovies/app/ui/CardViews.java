@@ -27,13 +27,18 @@ public final class CardViews {
     }
 
     public static void openDetail(Context ctx, TitleItem item) {
+        openDetail(ctx,item,false);
+    }
+    static void openDetail(Context ctx,TitleItem item,boolean play) {
         if (item == null || item.url == null || item.url.isEmpty()) {
             return;
         }
+        com.multimovies.app.data.DetailLoader.begin(LibraryStore.get(ctx),item);
         Intent intent = new Intent(ctx, DetailActivity.class);
         intent.putExtra(DetailActivity.EXTRA_URL, item.url);
         intent.putExtra(DetailActivity.EXTRA_SOURCE, item.source != null ? item.source : "mm");
         intent.putExtra(DetailActivity.EXTRA_ITEM, item);
+        intent.putExtra("quickPlay",play);
         ctx.startActivity(intent);
     }
 
@@ -56,6 +61,11 @@ public final class CardViews {
                                                 int widthPx, int heightPx,
                                                 final LibraryStore store,
                                                 boolean showSourceBadge) {
+        return createPosterCard(ctx, item, widthPx, heightPx, store, showSourceBadge, widthPx);
+    }
+
+    static LinearLayout createPosterCard(final Context ctx, final TitleItem item, int widthPx, int heightPx,
+                                         final LibraryStore store, boolean showSourceBadge, int imageWidth) {
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
@@ -71,7 +81,7 @@ public final class CardViews {
         artBox.addView(poster, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         ImageLoader.get(ctx).load(
-                !item.poster.isEmpty() ? item.poster : item.backdrop, poster, widthPx);
+                !item.poster.isEmpty() ? item.poster : item.backdrop, poster, imageWidth);
 
         View fade = new View(ctx);
         fade.setBackground(GlassStyle.cardBottomFade(GlassStyle.dp(ctx, 14)));
@@ -130,6 +140,7 @@ public final class CardViews {
                 @Override
                 public void onClick(View v) {
                     boolean nowSaved = store.toggleWatchlist(item);
+                    if(nowSaved) SpatialMotion.save(v,item);
                     saveBtn.setImageResource(nowSaved ? R.drawable.ic_check : R.drawable.ic_add);
                     saveBtn.setColorFilter(nowSaved ? GlassStyle.COLOR_ACCENT : Color.WHITE);
                 }

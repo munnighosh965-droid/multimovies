@@ -332,6 +332,7 @@ public class RoundPosterWellView extends View {
                     }
                 }
                 isDragging = false;
+                scheduleNextFrame();
                 invalidate();
                 return true;
         }
@@ -369,7 +370,19 @@ public class RoundPosterWellView extends View {
         animScheduled = false;
     }
 
+    private boolean rendering;
+    public void setRendering(boolean value) {
+        rendering=value;
+        if(value) scheduleNextFrame();
+    }
+
+    @Override protected void onVisibilityChanged(View changed, int visibility) {
+        super.onVisibilityChanged(changed,visibility);
+        if(rendering && visibility==VISIBLE) scheduleNextFrame();
+    }
+
     private void scheduleNextFrame() {
+        if(!rendering || getVisibility()!=VISIBLE) return;
         if (!animScheduled && isAttachedToWindow()) {
             animScheduled = true;
             postOnAnimation(frameTask);
@@ -397,12 +410,11 @@ public class RoundPosterWellView extends View {
                 } else {
                     velCol = 0f;
                     velRow = 0f;
-                    // Gentle continuous drift revealing new posters cleanly
-                    scrollCol += dt * 0.16f;
+                    // Rest until the next user gesture.
                 }
                 invalidate();
             }
-            scheduleNextFrame();
+            if (velCol!=0 || velRow!=0) scheduleNextFrame();
         }
     };
 

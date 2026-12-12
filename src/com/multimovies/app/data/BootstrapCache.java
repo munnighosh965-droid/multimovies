@@ -132,17 +132,27 @@ public final class BootstrapCache {
     }
 
     /** Returns starter merged Explore titles from all 3 sources. */
+    private static volatile List<TitleItem> starter;
+
     public static List<TitleItem> loadExploreStarter(Context ctx) {
+        List<TitleItem> saved=starter;
+        if (saved!=null) return new ArrayList<>(saved);
         JSONObject root = loadRoot(ctx);
         if (root == null) return new ArrayList<TitleItem>();
         List<TitleItem> hdp = parseProviderCatalog(root.optJSONObject("hdplay4u"));
         List<TitleItem> mm = parseProviderCatalog(root.optJSONObject("mm"));
         List<TitleItem> mn = parseProviderCatalog(root.optJSONObject("movienation"));
-        return SourceCatalog.merge(Arrays.asList(hdp, mm, mn));
+        List<TitleItem> merged=SourceCatalog.merge(Arrays.asList(hdp, mm, mn));
+        starter=merged;
+        return new ArrayList<>(merged);
     }
 
     /** Returns starter Smart Suggestions for Search scope (0=All, 1=MM, 2=MN, 3=HDP). */
     public static List<TitleItem> loadSuggestions(Context ctx, int scope) {
+        if (scope==0) {
+            List<TitleItem> all=loadExploreStarter(ctx);
+            return new ArrayList<>(all.subList(0,Math.min(36,all.size())));
+        }
         JSONObject root = loadRoot(ctx);
         if (root == null) return new ArrayList<TitleItem>();
         List<TitleItem> mm = parseProviderCatalog(root.optJSONObject("mm"));

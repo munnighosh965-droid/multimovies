@@ -28,6 +28,7 @@ import android.widget.Toast;
 
 import com.multimovies.app.R;
 import com.multimovies.app.data.LibraryStore;
+import com.multimovies.app.data.DetailLoader;
 import com.multimovies.app.model.CastMember;
 import com.multimovies.app.model.EpisodeItem;
 import com.multimovies.app.model.PlaylistItem;
@@ -128,6 +129,10 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         buildUi();
         if (previewItem != null) {
             bindPreview(previewItem);
+            if (!previewItem.year.isEmpty()) addMetaPill(previewItem.year,false);
+            if (!previewItem.quality.isEmpty()) addMetaPill(previewItem.quality,true);
+            if (!previewItem.rating.isEmpty()) addMetaPill("★ " + previewItem.rating,true);
+            overviewTv.setText(previewItem.overview);
         }
         loadDetail(0);
     }
@@ -285,6 +290,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
                 TitleItem it = activeItem();
                 if (it != null) {
                     boolean added = store.toggleWatchlist(it);
+                    if(added) SpatialMotion.save(v,it);
                     toast(added ? "Added to My List" : "Removed from My List");
                 }
             }
@@ -298,6 +304,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
                 TitleItem it = activeItem();
                 if (it != null) {
                     boolean added = store.toggleFavorite(it);
+                    if(added) SpatialMotion.save(v,it);
                     toast(added ? "Added to Favorites" : "Removed from Favorites");
                 }
             }
@@ -511,48 +518,71 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         return tv;
     }
 
+    private String lastPoster, lastBackdrop;
+    private DetailLoader.Listener request;
+    private boolean playPending, loading;
+    private int requestedSeason;
+
     private void bindPreview(TitleItem item) {
         titleTv.setText(item.title);
         String bg = !item.backdrop.isEmpty() ? item.backdrop : item.poster;
-        ImageLoader.get(this).load(bg, backdropImg, 900);
-        ImageLoader.get(this).load(bg, ambientBlurImg, 320);
-        ImageLoader.get(this).load(!item.poster.isEmpty() ? item.poster : bg, posterImg, 320);
+        String poster = !item.poster.isEmpty() ? item.poster : bg;
+        ImageLoader images = ImageLoader.get(this);
+        if (!poster.equals(lastPoster)) {
+            images.load(poster,posterImg,342);
+            lastPoster=poster;
+        }
+        if (!bg.equals(lastBackdrop)) {
+            images.load(bg,ambientBlurImg,342);
+            // Portrait-only artwork already has a locally bundled card-sized version.
+            images.load(bg,backdropImg,bg.equals(poster) && images.getCachedBitmap(bg,780)==null ? 342 : 780);
+            lastBackdrop=bg;
+        }
         refreshActionButtons();
     }
 
     private void loadDetail(final int seasonOverride) {
+        DetailLoader.detach(episodeRequest);
+        DetailLoader.detach(request);
+        requestedSeason=seasonOverride;
+        loading=true;
         loadingBar.setVisibility(View.VISIBLE);
-        executor.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    final TitleDetail res;
-                    if (LibraryStore.SOURCE_MOVIENATION.equals(source)) {
-                        res = store.getMovieNationApi().fetchDetail(targetUrl);
-                    } else if (LibraryStore.SOURCE_HDPLAY4U.equals(source)) {
-                        res = store.getHdPlay4uApi().fetchDetail(targetUrl, seasonOverride);
-                    } else {
-                        res = store.getApi().fetchDetail(targetUrl, seasonOverride);
-                    }
-                    handler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            loadingBar.setVisibility(View.GONE);
-                            detail = res;
-                            bindDetail(res);
-                        }
-                    });
-                } catch (final Exception e) {
-                    handler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            loadingBar.setVisibility(View.GONE);
-                            toast("Failed to load details: " + e.getMessage());
-                        }
-                    });
+        request=(res, complete, failure)->{
+            if(isFinishing() || isDestroyed()) return;
+            loading=!complete;
+            if(complete) loadingBar.setVisibility(View.GONE);
+            if(failure!=null){
+                if(detail==null){
+                    playPending=false;
+                    playBtn.setText("Retry");
+                    toast("Could not load details. Tap Retry to try again.");
                 }
+                return;
             }
-        });
+            boolean usable=!res.servers.isEmpty() || !res.episodes.isEmpty();
+            if(complete || usable) {
+                detail=res;
+                loadingBar.setVisibility(View.GONE);
+            }
+            bindDetail(res);
+            if(!complete && !usable) playBtn.setText(playPending ? "Preparing…" : "Watch Now");
+            tryPendingPlay();
+        };
+        DetailLoader.request(store,source,targetUrl,seasonOverride,request);
+    }
+
+    private void tryPendingPlay() {
+        if(detail==null || !hasWindowFocus() || isFinishing())return;
+        if(playPending || getIntent().getBooleanExtra("quickPlay",false)){
+            playPending=false;
+            getIntent().removeExtra("quickPlay");
+            launchPlayer(-1);
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean focused){
+        super.onWindowFocusChanged(focused);
+        if(focused) tryPendingPlay();
     }
 
     private void bindDetail(final TitleDetail d) {
@@ -905,6 +935,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
     }
 
     private void launchEpisode(final int epIdx) {
+        DetailLoader.detach(episodeRequest);
         if (detail == null || epIdx < 0 || epIdx >= detail.episodes.size()) {
             return;
         }
@@ -925,63 +956,56 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
             intent.putExtra(PlayerActivity.EXTRA_SERVER_INDEX, srvIdx);
             intent.putExtra(PlayerActivity.EXTRA_EPISODES, new ArrayList<EpisodeItem>(detail.episodes));
             intent.putExtra(PlayerActivity.EXTRA_EPISODE_INDEX, epIdx);
-            startActivity(intent);
+            openPlayer(intent);
             return;
         }
-        toast("Loading S" + ep.season + " E" + ep.episode + "…");
-        executor.execute(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    final TitleDetail epDetail;
-                    if (LibraryStore.SOURCE_MOVIENATION.equals(source)) {
-                        epDetail = store.getMovieNationApi().fetchDetail(ep.url);
-                    } else if (LibraryStore.SOURCE_HDPLAY4U.equals(source)) {
-                        epDetail = store.getHdPlay4uApi().fetchDetail(ep.url, ep.season);
-                    } else {
-                        epDetail = store.getApi().fetchDetail(ep.url, 0);
-                    }
-                    handler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            TitleItem playItem = epDetail.item != null ? epDetail.item : detail.item;
-                            if (playItem == null) {
-                                return;
-                            }
-                            playItem.season = ep.season;
-                            playItem.episode = ep.episode;
-                            playItem.episodeTitle = ep.name;
-                            playItem.url = ep.url;
-                            ArrayList<ServerSource> srvs = new ArrayList<ServerSource>(
-                                    !epDetail.servers.isEmpty() ? epDetail.servers : detail.servers);
-                            ServerSource pref = store.pickPreferredServer(srvs);
-                            int srvIdx = Math.max(0, srvs.indexOf(pref));
-
-                            Intent intent = playerIntent();
-                            intent.putExtra(PlayerActivity.EXTRA_ITEM, playItem);
-                            intent.putExtra(PlayerActivity.EXTRA_SERVERS, srvs);
-                            intent.putExtra(PlayerActivity.EXTRA_SERVER_INDEX, srvIdx);
-                            intent.putExtra(PlayerActivity.EXTRA_EPISODES,
-                                    new ArrayList<EpisodeItem>(detail.episodes));
-                            intent.putExtra(PlayerActivity.EXTRA_EPISODE_INDEX, epIdx);
-                            startActivity(intent);
-                        }
-                    });
-                } catch (Exception e) {
-                    handler.post(new Runnable() {
-                        @Override
-                        public void run() {
-                            toast("Failed to load episode servers");
-                        }
-                    });
-                }
+        final TitleDetail selected = detail;
+        int season = LibraryStore.SOURCE_HDPLAY4U.equals(source) ? ep.season : 0;
+        episodeRequest = (result, complete, error) -> {
+            if (!complete || isFinishing() || isDestroyed()) return;
+            loadingBar.setVisibility(View.GONE);
+            if (error!=null || result==null || result.servers.isEmpty()) {
+                toast("Failed to load episode servers");
+                return;
             }
-        });
+            TitleItem playItem = result.item != null ? result.item : selected.snapshot().item;
+            if (playItem==null) return;
+            playItem.season=ep.season;
+            playItem.episode=ep.episode;
+            playItem.episodeTitle=ep.name;
+            playItem.url=ep.url;
+            ArrayList<ServerSource> srvs=new ArrayList<>(result.servers);
+            Intent intent=playerIntent();
+            intent.putExtra(PlayerActivity.EXTRA_ITEM,playItem);
+            intent.putExtra(PlayerActivity.EXTRA_SERVERS,srvs);
+            intent.putExtra(PlayerActivity.EXTRA_SERVER_INDEX,Math.max(0,srvs.indexOf(store.pickPreferredServer(srvs))));
+            intent.putExtra(PlayerActivity.EXTRA_EPISODES,new ArrayList<>(selected.episodes));
+            intent.putExtra(PlayerActivity.EXTRA_EPISODE_INDEX,epIdx);
+            openPlayer(intent);
+        };
+        loadingBar.setVisibility(View.VISIBLE);
+        DetailLoader.request(store,source,ep.url,season,episodeRequest);
     }
 
+    private DetailLoader.Listener episodeRequest;
+    private boolean openingPlayer;
+    @Override protected void onResume(){
+        super.onResume();
+        openingPlayer=false;
+    }
+
+    private void openPlayer(Intent intent) {
+        if(openingPlayer || isFinishing() || !hasWindowFocus())return;
+        DetailLoader.detach(episodeRequest);
+        openingPlayer=true;
+        startActivity(intent);
+        if(SpatialMotion.enabled(this))overridePendingTransition(android.R.anim.fade_in,android.R.anim.fade_out);
+    }
     private void launchPlayer(int epIdx) {
         if (detail == null) {
-            toast("Details are still loading");
+            if (!loading) {loadDetail(requestedSeason);return;}
+            playPending=true;
+            playBtn.setText("Preparing…");
             return;
         }
         if (detail.item != null && detail.item.isSeries() && !detail.episodes.isEmpty()) {
@@ -1011,7 +1035,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
                 intent.putExtra(PlayerActivity.EXTRA_SERVER_INDEX, selectedServerIndex);
                 intent.putExtra(PlayerActivity.EXTRA_EPISODES, new ArrayList<EpisodeItem>(detail.episodes));
                 intent.putExtra(PlayerActivity.EXTRA_EPISODE_INDEX, matchedIdx);
-                startActivity(intent);
+                openPlayer(intent);
                 return;
             }
             launchEpisode(matchedIdx);
@@ -1025,7 +1049,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         intent.putExtra(PlayerActivity.EXTRA_ITEM, detail.item);
         intent.putExtra(PlayerActivity.EXTRA_SERVERS, new ArrayList<ServerSource>(detail.servers));
         intent.putExtra(PlayerActivity.EXTRA_SERVER_INDEX, selectedServerIndex);
-        startActivity(intent);
+        openPlayer(intent);
     }
 
     private int getStatusBarHeight() {
@@ -1166,6 +1190,8 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
 
     @Override
     protected void onDestroy() {
+        DetailLoader.detach(episodeRequest);
+        DetailLoader.detach(request);
         store.removeListener(this);
         handler.removeCallbacksAndMessages(null);
         executor.shutdownNow();

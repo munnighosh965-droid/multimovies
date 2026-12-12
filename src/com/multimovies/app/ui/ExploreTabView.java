@@ -81,6 +81,7 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
     private final Set<String> seenKeys = new HashSet<String>();
     private com.multimovies.app.model.SourceCatalog catalog = new com.multimovies.app.model.SourceCatalog();
     private RoundPosterWellView rotundaView;
+    private SpatialGallery gallery;
     private ProgressBar progressBar;
 
     public ExploreTabView(Context context, LibraryStore store) {
@@ -88,7 +89,10 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
         this.store = store;
         buildUi();
         store.addSourceListener(this);
-        loadCategory("/catalog", "/", "/", true);
+    }
+
+    public void prepare() {
+        if (loadToken==0) loadCategory("/catalog", "/", "/", true);
     }
 
     private void buildUi() {
@@ -112,6 +116,9 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
         addView(rotundaView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
+        gallery = new SpatialGallery(this,rotundaView,store,()->{
+            if (!isLoading && hasMorePages()) fetchNextBatch(false,2);
+        });
         progressBar = new ProgressBar(ctx);
         progressBar.setVisibility(View.GONE);
         addView(progressBar, new FrameLayout.LayoutParams(
@@ -154,6 +161,7 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
             seenKeys.clear();
             catalog = new com.multimovies.app.model.SourceCatalog();
             rotundaView.clearAll();
+            gallery.submit(catalog.results(),true);
             boolean hasStarter = false;
             if ("/catalog".equals(mmPath) && "/".equals(mnPath) && "/".equals(hdpPath)) {
                 List<TitleItem> starter = BootstrapCache.loadExploreStarter(getContext());
@@ -167,8 +175,8 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
                 if (addedCount > 0) {
                     hasStarter = true;
                     progressBar.setVisibility(View.GONE);
-                    rotundaView.setCatalog(catalog.results());
-                    preloadPosters(starter, 36,
+                    gallery.submit(catalog.results(),false);
+                    preloadPosters(starter, 12,
                             isShown() ? ImageLoader.PRIORITY_VISIBLE : ImageLoader.PRIORITY_PREFETCH);
                 }
             }
@@ -229,7 +237,7 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
                     final CatalogPage pageRes = cp;
                     if (pageRes != null && !pageRes.items.isEmpty()) {
                         int prio = isShown() ? ImageLoader.PRIORITY_VISIBLE : ImageLoader.PRIORITY_PREFETCH;
-                        preloadPosters(pageRes.items, 28, prio);
+                        if (!hasStarter) preloadPosters(pageRes.items, 6, prio);
                     }
                     handler.post(new Runnable() {
                         @Override
@@ -246,7 +254,7 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
                                 }
                                 if (count > 0) {
                                     progressBar.setVisibility(View.GONE);
-                                    rotundaView.setCatalog(catalog.results());
+                                    gallery.submit(catalog.results(),false);
                                 }
                             } else {
                                 disableSourcePaging(srcIdx);
@@ -254,8 +262,8 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
                             if (++settled[0] >= totalSources) {
                                 isLoading = false;
                                 progressBar.setVisibility(View.GONE);
-                                if (hasMorePages()) {
-                                    fetchNextBatch(false, 2);
+                                if (catalog.results().size()<36 && hasMorePages()) {
+                                    fetchNextBatch(false, 1);
                                 }
                             }
                         }
@@ -407,8 +415,7 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
                 final SourceBatch mnBatch = collectPageFutures(fetchMn, mnFutures, mnStart, mnKnownTotal);
                 final SourceBatch hdpBatch = collectPageFutures(fetchHdp, hdpFutures, hdpStart, hdpKnownTotal);
 
-                final List<TitleItem> added = collectInterleavedUnique(mmBatch.items, mnBatch.items, hdpBatch.items);
-                preloadPosters(added, 36, ImageLoader.PRIORITY_PREFETCH);
+
 
                 handler.post(new Runnable() {
                     @Override
@@ -435,8 +442,10 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
                             hdpTotalPages = hdpBatch.totalPages;
                         }
 
+                        List<TitleItem> added = collectInterleavedUnique(mmBatch.items, mnBatch.items, hdpBatch.items);
+                        preloadPosters(added, 8, ImageLoader.PRIORITY_PREFETCH);
                         for (TitleItem listing : added) catalog.add(listing);
-                        rotundaView.setCatalog(catalog.results());
+                        gallery.submit(catalog.results(),false);
                     }
                 });
             }
@@ -487,7 +496,14 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
         // Keep fullscreen Explore showing all available movies from both sources seamlessly.
     }
 
+    public void setGalleryActive(boolean active) {
+        if (active) prepare();
+        rotundaView.setRendering(active);
+        gallery.active(active);
+    }
+
     public void destroy() {
+        gallery.destroy();
         store.removeSourceListener(this);
         handler.removeCallbacksAndMessages(null);
         executor.shutdownNow();

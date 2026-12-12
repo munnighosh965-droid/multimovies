@@ -72,7 +72,9 @@ public class SearchTabView extends FrameLayout
     private final List<TitleItem> currentItems = new ArrayList<TitleItem>();
     private String currentEmptyMsg = "";
     private Runnable pendingSearch;
-    private int searchToken = 0;
+    private String localQuery="";
+    private List<TitleItem> localMatches = new ArrayList<>();
+    private volatile int searchToken = 0;
     private int searchScope = SCOPE_ALL;
 
     private String activeQuery = "";
@@ -92,6 +94,12 @@ public class SearchTabView extends FrameLayout
         buildUi();
         store.addListener(this);
         store.addSourceListener(this);
+    }
+
+    private boolean started;
+    public void prepare() {
+        if (started) return;
+        started = true;
         loadSuggestions();
     }
 
@@ -226,7 +234,7 @@ public class SearchTabView extends FrameLayout
                                 surpriseBtn.setEnabled(true);
                                 surpriseBtn.setText("✦ Surprise Me");
                                 if (finalPick != null) {
-                                    CardViews.openDetail(ctx, finalPick);
+                                    SpatialMotion.surprise(SearchTabView.this,currentItems,finalPick);
                                 } else {
                                     Toast.makeText(ctx, "No pick available right now", Toast.LENGTH_SHORT).show();
                                 }
@@ -282,12 +290,23 @@ public class SearchTabView extends FrameLayout
                     handler.removeCallbacks(pendingSearch);
                     pendingSearch = null;
                 }
+                ++searchToken;
                 if (q.length() < 2) {
+                    progressBar.setVisibility(View.GONE);
                     if (q.isEmpty()) {
                         activeQuery = "";
                         loadSuggestions();
                     }
                     return;
+                }
+                // Local matches need no network debounce.
+                List<TitleItem> instant = BootstrapCache.searchStarter(getContext(), q, searchScope);
+                localQuery=q;
+                localMatches=instant;
+                if (!instant.isEmpty()) {
+                    sectionHeading.setText("Results for “" + q + "”");
+                    progressBar.setVisibility(View.GONE);
+                    renderGrid(rankItems(q,instant), "", searchScope==SCOPE_ALL);
                 }
                 pendingSearch = new Runnable() {
                     @Override
@@ -296,7 +315,7 @@ public class SearchTabView extends FrameLayout
                         runSearch(q);
                     }
                 };
-                handler.postDelayed(pendingSearch, 260L);
+                handler.postDelayed(pendingSearch, 135L);
             }
 
             @Override
@@ -482,6 +501,7 @@ public class SearchTabView extends FrameLayout
         executor.execute(new Runnable() {
             @Override
             public void run() {
+                if (token != searchToken) return;
                 List<TitleItem> res = null;
                 String err = null;
                 try {
@@ -534,7 +554,10 @@ public class SearchTabView extends FrameLayout
         List<TitleItem> cachedHdp = wantHdp
                 ? store.getHdPlay4uApi().searchCachedCatalog(cleanQuery)
                 : new ArrayList<TitleItem>();
-        List<TitleItem> starterMatches = BootstrapCache.searchStarter(getContext(), cleanQuery, searchScope);
+        List<TitleItem> starterMatches = cleanQuery.equals(localQuery) ? localMatches
+                : BootstrapCache.searchStarter(getContext(), cleanQuery, searchScope);
+        localQuery=cleanQuery;
+        localMatches=starterMatches;
         if (!cachedMn.isEmpty() || !cachedHdp.isEmpty() || !starterMatches.isEmpty()) {
             lastMnResults = cachedMn;
             lastHdpResults = cachedHdp;
@@ -620,8 +643,11 @@ public class SearchTabView extends FrameLayout
             showBadges = true;
         }
 
+        if (display.isEmpty() && activeQuery.equals(localQuery) && !localMatches.isEmpty())
+            display=rankItems(activeQuery,localMatches);
         boolean finished = mmDone && mnDone && hdpDone;
         if (!finished) {
+            if (display.isEmpty()) return;
             if (!display.isEmpty()) {
                 progressBar.setVisibility(View.GONE);
             }
@@ -754,41 +780,7 @@ public class SearchTabView extends FrameLayout
         }
         emptyText.setVisibility(View.GONE);
 
-        int screenW = getResources().getDisplayMetrics().widthPixels;
-        int cols = screenW > GlassStyle.dp(ctx, 640) ? 4 : 3;
-        int gap = GlassStyle.dp(ctx, 10);
-        int sidePad = GlassStyle.dp(ctx, 32);
-        int cardW = Math.max(GlassStyle.dp(ctx, 88), (screenW - sidePad - gap * (cols - 1)) / cols);
-        int cardH = (int) (cardW * 1.48f);
-
-        for (int i = 0; i < items.size(); i += cols) {
-            LinearLayout row = new LinearLayout(ctx);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            for (int c = 0; c < cols; c++) {
-                int idx = i + c;
-                if (idx < items.size()) {
-                    LinearLayout card = CardViews.createPosterCard(
-                            ctx, items.get(idx), cardW, cardH, store, showSourceBadge);
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                            cardW, ViewGroup.LayoutParams.WRAP_CONTENT);
-                    if (c < cols - 1) {
-                        lp.rightMargin = gap;
-                    }
-                    row.addView(card, lp);
-                } else {
-                    View spacer = new View(ctx);
-                    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cardW, 1);
-                    if (c < cols - 1) {
-                        lp.rightMargin = gap;
-                    }
-                    row.addView(spacer, lp);
-                }
-            }
-            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            rowLp.bottomMargin = GlassStyle.dp(ctx, 14);
-            gridContainer.addView(row, rowLp);
-        }
+        gridContainer.addView(new PosterGrid(ctx, items, store, showSourceBadge));
     }
 
     @Override
@@ -800,6 +792,8 @@ public class SearchTabView extends FrameLayout
 
     @Override
     public void onSourceChanged(String activeSource) {
+        localQuery="";
+        if (!started) return;
         String q = searchInput != null ? searchInput.getText().toString().trim() : "";
         if (q.isEmpty()) {
             loadSuggestions();
@@ -807,6 +801,7 @@ public class SearchTabView extends FrameLayout
     }
 
     public void destroy() {
+        ++searchToken;
         store.removeListener(this);
         store.removeSourceListener(this);
         handler.removeCallbacksAndMessages(null);

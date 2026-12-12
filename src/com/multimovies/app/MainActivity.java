@@ -119,12 +119,18 @@ public class MainActivity extends Activity {
         pager.setOnPageListener(new SwipeTabPager.OnPageListener() {
             @Override
             public void onPageOffset(float offset) {
+                if (currentTab==TAB_HOME && offset > 0 && offset < 1) exploreView.prepare();
+                if (currentTab==TAB_EXPLORE && offset > 1 && offset < 2) searchView.prepare();
+                if (currentTab==TAB_SEARCH && offset > 2) libraryView.prepare();
                 navigator.setPageFraction(offset, true);
             }
 
             @Override
             public void onPageSelected(int index) {
                 currentTab = index;
+                if (index==TAB_SEARCH) searchView.prepare();
+                if (index==TAB_LIBRARY) libraryView.prepare();
+                exploreView.setGalleryActive(resumed && index == TAB_EXPLORE);
                 navigator.setSelectedIndex(index);
             }
         });
@@ -166,6 +172,7 @@ public class MainActivity extends Activity {
             }
         }
         currentTab = index;
+        exploreView.setGalleryActive(resumed && index == TAB_EXPLORE);
         pager.animateToPage(index);
         navigator.setSelectedIndex(index);
     }
@@ -180,7 +187,20 @@ public class MainActivity extends Activity {
     }
 
     @Override
-    protected void onDestroy() {
+    protected void onResume() {
+        super.onResume();
+        resumed=true;
+        if(exploreView!=null) exploreView.setGalleryActive(currentTab==TAB_EXPLORE);
+    }
+
+    private boolean resumed;
+    @Override protected void onPause() {
+        resumed=false;
+        if(exploreView!=null) exploreView.setGalleryActive(false);
+        super.onPause();
+    }
+
+    @Override protected void onDestroy() {
         if (updateManager != null) updateManager.destroy();
         if (navigator != null) navigator.destroy();
         if (homeView != null) homeView.destroy();

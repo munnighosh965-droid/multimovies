@@ -350,6 +350,7 @@ public class LiquidGlassNavigator extends FrameLayout implements GlassBackdropHo
 
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
+                if(SpatialMotion.enabled(getContext()))animate().scaleX(.98f).scaleY(.94f).setDuration(95).start();
                 downX = relX;
                 movedDuringTouch = false;
                 isPressedOrDragging = true;
@@ -376,6 +377,7 @@ public class LiquidGlassNavigator extends FrameLayout implements GlassBackdropHo
 
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_CANCEL:
+                animate().scaleX(1).scaleY(1).setInterpolator(new android.view.animation.OvershootInterpolator(.9f)).setDuration(240).start();
                 isPressedOrDragging = false;
                 externalScrub = false;
                 int target = movedDuringTouch

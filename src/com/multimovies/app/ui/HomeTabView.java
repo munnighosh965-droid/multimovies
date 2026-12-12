@@ -56,11 +56,9 @@ public class HomeTabView extends FrameLayout
     private boolean topShowMovies = true;
 
     private ImageView heroBackdrop;
-    private TextView heroKicker;
     private TextView heroTitle;
     private TextView heroMeta;
     private TextView heroOverview;
-    private TextView heroPageBadge;
     private ImageView heroSaveBtn;
     private LinearLayout heroDotsRow;
     private LinearLayout topListRows;
@@ -92,6 +90,9 @@ public class HomeTabView extends FrameLayout
 
         scrollView = new ScrollView(getContext());
         scrollView.setVerticalScrollBarEnabled(false);
+        if(SpatialMotion.enabled(getContext())) scrollView.getViewTreeObserver().addOnScrollChangedListener(()->{
+            if(heroBackdrop!=null)heroBackdrop.setTranslationY(Math.min(scrollView.getScrollY()*.22f,heroBackdrop.getHeight()*.15f));
+        });
 
         rootList = new LinearLayout(getContext());
         rootList.setOrientation(LinearLayout.VERTICAL);
@@ -171,6 +172,15 @@ public class HomeTabView extends FrameLayout
         }
         loadingSpinner.setVisibility(feed == null ? View.VISIBLE : View.GONE);
         final int[] finished = {0};
+        // Combine closely spaced provider responses into one Home layout.
+        final Runnable refresh = () -> {
+            if (request != feedRequest) return;
+            feed = mergedHome(feeds, activeSrc);
+            heroSlides = feed.heroSlides;
+            preloadHomeArtwork(feed);
+            loadingSpinner.setVisibility(View.GONE);
+            renderFeed();
+        };
         for (int i = 0; i < feeds.length; i++) {
             final int index = i;
             executor.execute(() -> {
@@ -183,18 +193,15 @@ public class HomeTabView extends FrameLayout
                     // Other providers can still populate Home.
                 }
                 final HomeFeed response = result;
-                if (response != null) {
-                    preloadHomeArtwork(response);
-                }
                 handler.post(() -> {
                     if (request != feedRequest) return;
                     finished[0]++;
-                    feeds[index] = response;
                     if (response != null) {
-                        feed = mergedHome(feeds, activeSrc);
-                        heroSlides = feed.heroSlides;
-                        loadingSpinner.setVisibility(View.GONE);
-                        renderFeed();
+                        // Keep bundled shelves when another provider fails or is offline.
+                        feeds[index] = response;
+                        handler.removeCallbacks(refresh);
+                        if (feed == null || finished[0] == feeds.length) refresh.run();
+                        else handler.postDelayed(refresh, 150);
                     } else if (finished[0] == feeds.length && feed == null) {
                         loadingSpinner.setVisibility(View.GONE);
                         errorBox.setVisibility(View.VISIBLE);
@@ -319,33 +326,6 @@ public class HomeTabView extends FrameLayout
         copy.setOrientation(LinearLayout.VERTICAL);
         copy.setPadding(GlassStyle.dp(ctx, 18), 0, GlassStyle.dp(ctx, 18), GlassStyle.dp(ctx, 18));
 
-        LinearLayout kickerRow = new LinearLayout(ctx);
-        kickerRow.setOrientation(LinearLayout.HORIZONTAL);
-        kickerRow.setGravity(Gravity.CENTER_VERTICAL);
-
-        heroKicker = new TextView(ctx);
-        heroKicker.setTextColor(Color.WHITE);
-        heroKicker.setTextSize(10.5f);
-        heroKicker.setTypeface(Typeface.DEFAULT_BOLD);
-        heroKicker.setLetterSpacing(0.1f);
-        heroKicker.setPadding(GlassStyle.dp(ctx, 10), GlassStyle.dp(ctx, 4),
-                GlassStyle.dp(ctx, 10), GlassStyle.dp(ctx, 4));
-        heroKicker.setBackground(GlassStyle.glassPanel(ctx, 12, 0x99121722, 0x44FFFFFF));
-        kickerRow.addView(heroKicker);
-
-        View spacer = new View(ctx);
-        kickerRow.addView(spacer, new LinearLayout.LayoutParams(0, 1, 1f));
-
-        heroPageBadge = new TextView(ctx);
-        heroPageBadge.setTextColor(Color.WHITE);
-        heroPageBadge.setTextSize(10.5f);
-        heroPageBadge.setTypeface(Typeface.DEFAULT_BOLD);
-        heroPageBadge.setPadding(GlassStyle.dp(ctx, 9), GlassStyle.dp(ctx, 3),
-                GlassStyle.dp(ctx, 9), GlassStyle.dp(ctx, 3));
-        heroPageBadge.setBackground(GlassStyle.glassPanel(ctx, 12, 0x8810141E, 0x38FFFFFF));
-        kickerRow.addView(heroPageBadge);
-        copy.addView(kickerRow);
-
         heroTitle = new TextView(ctx);
         heroTitle.setTextColor(Color.WHITE);
         heroTitle.setTextSize(26);
@@ -408,49 +388,12 @@ public class HomeTabView extends FrameLayout
             public void onClick(View v) {
                 if (feed != null && !heroSlides.isEmpty()) {
                     TitleItem cur = heroSlides.get(heroIndex);
-                    store.toggleWatchlist(cur);
+                    if(store.toggleWatchlist(cur)) SpatialMotion.save(v,cur);
                     refreshHeroSaveIcon(cur);
                 }
             }
         });
         ctaRow.addView(heroSaveBtn, hsLp);
-
-        View sp2 = new View(ctx);
-        ctaRow.addView(sp2, new LinearLayout.LayoutParams(0, 1, 1f));
-
-        // Hero Prev / Next Glass Arrows
-        ImageView prevBtn = new ImageView(ctx);
-        prevBtn.setImageResource(R.drawable.ic_skip_prev);
-        prevBtn.setPadding(GlassStyle.dp(ctx, 8), GlassStyle.dp(ctx, 8),
-                GlassStyle.dp(ctx, 8), GlassStyle.dp(ctx, 8));
-        prevBtn.setBackground(GlassStyle.glassCircle(ctx, 0x26FFFFFF, 0x36FFFFFF));
-        prevBtn.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (feed != null && heroSlides.size() > 1) {
-                    showHeroSlide((heroIndex - 1 + heroSlides.size()) % heroSlides.size());
-                }
-            }
-        });
-        ctaRow.addView(prevBtn, new LinearLayout.LayoutParams(GlassStyle.dp(ctx, 36), GlassStyle.dp(ctx, 36)));
-
-        ImageView nextBtn = new ImageView(ctx);
-        nextBtn.setImageResource(R.drawable.ic_skip_next);
-        nextBtn.setPadding(GlassStyle.dp(ctx, 8), GlassStyle.dp(ctx, 8),
-                GlassStyle.dp(ctx, 8), GlassStyle.dp(ctx, 8));
-        nextBtn.setBackground(GlassStyle.glassCircle(ctx, 0x26FFFFFF, 0x36FFFFFF));
-        LinearLayout.LayoutParams nxLp = new LinearLayout.LayoutParams(
-                GlassStyle.dp(ctx, 36), GlassStyle.dp(ctx, 36));
-        nxLp.leftMargin = GlassStyle.dp(ctx, 8);
-        nextBtn.setOnClickListener(new OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                if (feed != null && heroSlides.size() > 1) {
-                    showHeroSlide((heroIndex + 1) % heroSlides.size());
-                }
-            }
-        });
-        ctaRow.addView(nextBtn, nxLp);
 
         copy.addView(ctaRow, ctaLp);
 
@@ -480,6 +423,13 @@ public class HomeTabView extends FrameLayout
         if (feed == null || heroSlides.isEmpty()) {
             return;
         }
+        if(SpatialMotion.enabled(getContext())) {
+            heroBackdrop.animate().cancel();
+            heroBackdrop.setScaleX(1.12f);heroBackdrop.setScaleY(1.12f);
+            heroBackdrop.setRotationY(index<heroIndex?-6:6);
+            heroBackdrop.setAlpha(.6f);
+            heroBackdrop.animate().rotationY(0).alpha(1).scaleX(1.02f).scaleY(1.02f).setDuration(650).start();
+        }
         heroIndex = index;
         TitleItem item = heroSlides.get(index);
         ImageLoader loader = ImageLoader.get(getContext());
@@ -494,7 +444,6 @@ public class HomeTabView extends FrameLayout
             }
             loader.preload(nextHeroUrls, 960, ImageLoader.PRIORITY_PRELOAD);
         }
-        heroKicker.setText(item.catalogSourceLabel());
         heroTitle.setText(item.title);
 
         StringBuilder meta = new StringBuilder();
@@ -505,7 +454,6 @@ public class HomeTabView extends FrameLayout
         heroMeta.setText(meta.toString());
 
         heroOverview.setText(item.overview);
-        heroPageBadge.setText((index + 1) + " / " + heroSlides.size());
         refreshHeroSaveIcon(item);
 
         heroDotsRow.removeAllViews();
@@ -524,27 +472,24 @@ public class HomeTabView extends FrameLayout
         }
     }
 
+    private int shelfWindow() {
+        int step = GlassStyle.dp(getContext(), 133);
+        return (getResources().getDisplayMetrics().widthPixels + step - 1) / step + 2;
+    }
+
     private void preloadHomeArtwork(HomeFeed f) {
         ImageLoader loader = ImageLoader.get(getContext());
-        int cardW = GlassStyle.dp(getContext(), 116);
-        List<String> heroUrls = new ArrayList<String>(3);
-        for (int i = 0; i < f.heroSlides.size() && i < 3; i++) {
-            TitleItem h = f.heroSlides.get(i);
-            String u = (h.backdrop != null && !h.backdrop.isEmpty()) ? h.backdrop : h.poster;
-            if (u != null && !u.isEmpty()) heroUrls.add(u);
-        }
-        loader.preload(heroUrls, 960, ImageLoader.PRIORITY_VISIBLE);
-
-        List<String> posterUrls = new ArrayList<String>(24);
-        for (HomeFeed.Shelf s : f.shelves) {
-            for (int i = 0; i < s.items.size() && posterUrls.size() < 24; i++) {
-                TitleItem it = s.items.get(i);
-                String u = (it.poster != null && !it.poster.isEmpty()) ? it.poster : it.backdrop;
-                if (u != null && !u.isEmpty()) posterUrls.add(u);
+        List<String> posters = new ArrayList<>();
+        // Interleave the first screen of each shelf, using the bundled 342px cache keys.
+        int count = shelfWindow();
+        for (int i = 0; i < count; i++) {
+            for (HomeFeed.Shelf shelf : f.shelves) {
+                if (i >= shelf.items.size()) continue;
+                TitleItem item = shelf.items.get(i);
+                posters.add(item.poster.isEmpty() ? item.backdrop : item.poster);
             }
-            if (posterUrls.size() >= 24) break;
         }
-        loader.preload(posterUrls, cardW, ImageLoader.PRIORITY_PRELOAD);
+        loader.preload(posters, 342, ImageLoader.PRIORITY_VISIBLE);
     }
 
     private void refreshHeroSaveIcon(TitleItem item) {
@@ -650,22 +595,49 @@ public class HomeTabView extends FrameLayout
             }
         }));
 
-        HorizontalScrollView scroll = new HorizontalScrollView(ctx);
-        scroll.setHorizontalScrollBarEnabled(false);
-        LinearLayout rail = new LinearLayout(ctx);
+        final int w = GlassStyle.dp(ctx, 122), h = GlassStyle.dp(ctx, 182);
+        final int gap = GlassStyle.dp(ctx, 11);
+        final LinearLayout rail = new LinearLayout(ctx);
         rail.setOrientation(LinearLayout.HORIZONTAL);
-        rail.setPadding(GlassStyle.dp(ctx, 16), GlassStyle.dp(ctx, 10),
-                GlassStyle.dp(ctx, 16), 0);
-
-        int w = GlassStyle.dp(ctx, 122);
-        int h = GlassStyle.dp(ctx, 182);
-        for (TitleItem item : shelf.items) {
-            LinearLayout card = CardViews.createPosterCard(ctx, item, w, h, store);
-            LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) card.getLayoutParams();
-            lp.rightMargin = GlassStyle.dp(ctx, 11);
-            rail.addView(card, lp);
+        rail.setPadding(GlassStyle.dp(ctx, 16), GlassStyle.dp(ctx, 10), GlassStyle.dp(ctx, 16), 0);
+        // Reserve the full scroll range without constructing every card and starting its image load.
+        for (int i = 0; i < shelf.items.size(); i++) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = gap;
+            rail.addView(new android.widget.Space(ctx), lp);
         }
+        class ShelfScroll extends HorizontalScrollView {
+            ShelfScroll(Context context) { super(context); }
+            private final Runnable fill = () -> bind(getScrollX());
+            void bind(int left) {
+                int first = Math.max(0, left / (w + gap) - 2);
+                int end = Math.min(rail.getChildCount(), left / (w + gap) + shelfWindow() + (left > 0 ? 1 : 0));
+                for (int i = first; i < end; i++) {
+                    View slot = rail.getChildAt(i);
+                    if (!(slot instanceof android.widget.Space)) continue;
+                    LinearLayout card = CardViews.createPosterCard(ctx, shelf.items.get(i), w, h, store, false, 342);
+                    ViewGroup.LayoutParams lp = slot.getLayoutParams();
+                    rail.removeViewAt(i);
+                    rail.addView(card, i, lp);
+                }
+            }
+            @Override protected void onScrollChanged(int x, int y, int oldX, int oldY) {
+                super.onScrollChanged(x, y, oldX, oldY);
+                if (x / (w + gap) != oldX / (w + gap) || (oldX == 0 && x > 0)) {
+                    removeCallbacks(fill);
+                    postOnAnimation(fill);
+                }
+            }
+            @Override protected void onSizeChanged(int width, int height, int oldW, int oldH) {
+                super.onSizeChanged(width, height, oldW, oldH);
+                if (width > oldW) postOnAnimation(fill);
+            }
+        }
+        ShelfScroll scroll = new ShelfScroll(ctx);
+        scroll.setHorizontalScrollBarEnabled(false);
+        scroll.bind(0);
         scroll.addView(rail);
+        SpatialMotion.curve(scroll,rail);
         sec.addView(scroll);
         return sec;
     }
@@ -700,6 +672,7 @@ public class HomeTabView extends FrameLayout
             rail.addView(card, lp);
         }
         scroll.addView(rail);
+        SpatialMotion.curve(scroll,rail);
         sec.addView(scroll);
         return sec;
     }

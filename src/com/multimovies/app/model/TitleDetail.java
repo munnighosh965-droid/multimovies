@@ -18,4 +18,23 @@ public class TitleDetail {
     public final List<ServerSource> servers = new ArrayList<ServerSource>();
     public final List<CastMember> cast = new ArrayList<CastMember>();
     public final List<TitleItem> related = new ArrayList<TitleItem>();
+
+    /** Playback changes item progress and route, so each screen owns its copy. */
+    public TitleDetail snapshot() {
+        TitleDetail d = new TitleDetail();
+        d.item = item == null ? null : item.copyForCatalog();
+        d.genres = genres;
+        d.runtime = runtime;
+        d.cert = cert;
+        d.overview = overview;
+        d.trailerUrl = trailerUrl;
+        d.currentSeason = currentSeason;
+        d.currentEpisode = currentEpisode;
+        d.seasons.addAll(seasons);
+        d.episodes.addAll(episodes);
+        d.servers.addAll(servers);
+        d.cast.addAll(cast);
+        d.related.addAll(related);
+        return d;
+    }
 }
