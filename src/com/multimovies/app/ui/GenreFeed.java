@@ -15,6 +15,7 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 
 import com.multimovies.app.data.LibraryStore;
+import com.multimovies.app.net.BundledMovies;
 import com.multimovies.app.model.CatalogPage;
 import com.multimovies.app.model.TitleItem;
 import java.util.ArrayList;
@@ -154,7 +155,8 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
     }
     private void maybeLoad(){
         if(disposed||busy||error||end||!isShown()||!getGlobalVisibleRect(clip))return;
-        if(getLocalVisibleRect(clip) && getHeight()-clip.bottom<=dp(420))load();
+        int ahead = getResources().getDisplayMetrics().heightPixels * 3 / 2;
+        if(getLocalVisibleRect(clip) && getHeight()-clip.bottom<=ahead)load();
     }
 
     void load(){
@@ -165,8 +167,27 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
         final boolean adult="adult".equals(GENRES[selected][1]);
         footer.setEnabled(false);
         footer.setText("Loading…");
+        final android.content.res.AssetManager assets=getResources().getAssets();
         job=workers.submit(()->{
             try{
+                if ("/movies".equals(path)) {
+                    CatalogPage local = BundledMovies.read(assets,page);
+                    if (local != null) {
+                        main.post(()->accept(token,page,local));
+                        // Surface new releases without delaying or reordering the offline list.
+                        if (page == 1 && !Thread.currentThread().isInterrupted()) {
+                            try {
+                                CatalogPage latest = store.getApi().fetchCatalog(path,1);
+                                main.post(()->{
+                                    if (!disposed && token==generation) appendFresh(latest);
+                                });
+                            } catch (java.io.IOException | RuntimeException offline) {
+                                // The bundled first page is already visible.
+                            }
+                        }
+                        return;
+                    }
+                }
                 CatalogPage response=adult ? store.getHdPlay4uApi().fetchAdultMovies(page,term)
                         : store.getApi().fetchCatalog(path,page);
                 main.post(()->accept(token,page,response));
@@ -174,6 +195,17 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
                 main.post(()->accept(token,page,null));
             }
         });
+    }
+
+    private boolean appendFresh(CatalogPage result){
+        List<TitleItem> fresh=new ArrayList<>();
+        for(TitleItem item:result.items) if(seen.add(key(item)))fresh.add(item);
+        if(!fresh.isEmpty()){
+            loaded.addAll(fresh);
+            for(TitleItem item:fresh)appended.add(key(item));
+            pages.addView(new Page(fresh));
+        }
+        return !fresh.isEmpty();
     }
 
     private void accept(int token,int page,CatalogPage result){
@@ -185,13 +217,7 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
             footer.setText("Couldn’t load titles · Tap to retry");
             return;
         }
-        List<TitleItem> fresh=new ArrayList<>();
-        for(TitleItem item:result.items) if(seen.add(key(item)))fresh.add(item);
-        if(!fresh.isEmpty()){
-            loaded.addAll(fresh);
-            for(TitleItem item:fresh)appended.add(key(item));
-            pages.addView(new Page(fresh));
-        }
+        boolean added=appendFresh(result);
         boolean adult="adult".equals(GENRES[selected][1]);
         next=(adult?result.currentPage:page)+1;
         end=!result.hasNext||(!adult&&result.items.isEmpty())||result.currentPage<page;
@@ -200,7 +226,7 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
                 footer.setText("No titles found");
             }else if(loaded.isEmpty())setVisibility(GONE);
             else footer.setVisibility(GONE);
-        }else if(adult&&fresh.isEmpty()){
+        }else if(adult&&!added){
             error=true; // Wait for a tap before scanning another batch.
             footer.setText("No matches on these pages · Check next pages");
             footer.setEnabled(true);

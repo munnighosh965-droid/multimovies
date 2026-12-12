@@ -68,7 +68,7 @@ final class PosterGrid extends LinearLayout implements ViewTreeObserver.OnScroll
         int first=Math.max(0,visible.top/(height+GlassStyle.dp(getContext(),14)));
         while(first>0 && (first>=getChildCount() || getChildAt(first).getTop()>visible.top))first--;
         for(int i=Math.max(0,first-1);i<getChildCount();i++){
-            if(getChildAt(i).getTop()>visible.bottom+height*2)break;
+            if(getChildAt(i).getTop()>visible.bottom+height*3)break;
             bind(i);
         }
     }
