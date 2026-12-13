@@ -35,7 +35,8 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
         {"Drama","drama"}, {"Sci-Fi","science-fiction"}, {"Adventure","adventure"},
         {"Animation","animation"}, {"Crime","crime"}, {"Mystery","mystery"},
         {"Fantasy","fantasy"}, {"Family","family"}, {"Documentary","documentary"},
-        {"Bollywood","bollywood-movies"}, {"Hollywood","hollywood"}, {"Anime","anime-movies"}
+        {"Bollywood","bollywood-movies"}, {"South Hindi Dub Movies","south-hindi-dubbed"},
+        {"Hollywood","hollywood"}, {"Anime","anime-movies"}
     };
     private final LibraryStore store;
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -164,6 +165,7 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
         busy=true;error=false;
         final int token=generation, page=next;
         final String path=path(), term=query;
+        final boolean south="south-hindi-dubbed".equals(GENRES[selected][1]);
         final boolean adult="adult".equals(GENRES[selected][1]);
         footer.setEnabled(false);
         footer.setText("Loading…");
@@ -189,6 +191,7 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
                     }
                 }
                 CatalogPage response=adult ? store.getHdPlay4uApi().fetchAdultMovies(page,term)
+                        : south ? store.getMovieNationApi().fetchSouthHindiMovies(page,term)
                         : store.getApi().fetchCatalog(path,page);
                 main.post(()->accept(token,page,response));
             } catch(Exception unavailable){
@@ -218,15 +221,16 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
             return;
         }
         boolean added=appendFresh(result);
-        boolean adult="adult".equals(GENRES[selected][1]);
-        next=(adult?result.currentPage:page)+1;
-        end=!result.hasNext||(!adult&&result.items.isEmpty())||result.currentPage<page;
+        String genre=GENRES[selected][1];
+        boolean localFilter="adult".equals(genre)||"south-hindi-dubbed".equals(genre);
+        next=(localFilter?result.currentPage:page)+1;
+        end=!result.hasNext||(!localFilter&&result.items.isEmpty())||result.currentPage<page;
         if(end){
             if(loaded.isEmpty()&&(filtered()||seen.isEmpty())){
                 footer.setText("No titles found");
             }else if(loaded.isEmpty())setVisibility(GONE);
             else footer.setVisibility(GONE);
-        }else if(adult&&!added){
+        }else if(localFilter&&!added){
             error=true; // Wait for a tap before scanning another batch.
             footer.setText("No matches on these pages · Check next pages");
             footer.setEnabled(true);
