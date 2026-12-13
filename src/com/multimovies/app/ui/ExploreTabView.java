@@ -41,23 +41,6 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
         int totalPages;
     }
 
-    private static final String[][] TRIPLE_PATHS = {
-            {"/catalog", "/", "/"},
-            {"/movies", "/hindi-dubbed-movies/", "/?type=movie"},
-            {"/series", "/web-series/", "/?type=series"},
-            {"/genre/bollywood-movies", "/bollywood-movies/", "/?industry=bollywood"},
-            {"/genre/hollywood", "/hollywood-hindi-movies/", "/?industry=hollywood"},
-            {"/genre/action", "/action/", "/?type=movie"},
-            {"/genre/comedy", "/comedy/", "/?type=movie"},
-            {"/genre/horror", "/horror/", "/?type=movie"},
-            {"/genre/thriller", "/thriller/", "/?type=movie"},
-            {"/genre/science-fiction", "/sci-fi/", "/?type=movie"},
-            {"/genre/animation", "/animation-movies/", "/?type=movie"},
-            {"/genre/netflix", "/netflix/", "/?tag=netflix"},
-            {"/genre/amazon-prime", "/prime-video/", "/?tag=prime-video"},
-            {"/genre/disney-hotstar", "/jiohotstar/", "/?tag=jiohotstar"}
-    };
-
     private final LibraryStore store;
     private final ExecutorService executor = Executors.newFixedThreadPool(12);
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -128,22 +111,17 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
     /** External navigation entrypoint when HomeTabView network/shelf cards open Explore (keeps all three sources merged). */
     public void loadPath(String path, String label, final boolean reset) {
         String p = (path != null && !path.isEmpty() && !"/collections".equals(path)) ? path : "/";
-        if (SouthMovies.MN.equals(p)) {
-            loadCategory(SouthMovies.MM, SouthMovies.MN, SouthMovies.HD, reset);
+        CatalogCategory category = CatalogCategory.forPath(p);
+        if (category != null) {
+            loadCategory(category.mm, category.mn, category.hd, reset);
             return;
         }
-        for (String[] triple : TRIPLE_PATHS) {
-            if (p.equals(triple[0]) || p.equals(triple[1]) || p.equals(triple[2])) {
-                loadCategory(triple[0], triple[1], triple[2], reset);
-                return;
-            }
-        }
         if (store.isHdPlay4uActive() || p.startsWith("/?")) {
-            loadCategory("/catalog", "/", p, reset);
+            loadCategory(null, null, p, reset);
         } else if (store.isMovieNationActive() || p.endsWith("/")) {
-            loadCategory("/catalog", p, "/", reset);
+            loadCategory(null, p, null, reset);
         } else {
-            loadCategory(p, "/", "/", reset);
+            loadCategory(p, null, null, reset);
         }
     }
 

@@ -243,14 +243,18 @@ public class HomeTabView extends FrameLayout
         int selected = LibraryStore.SOURCE_HDPLAY4U.equals(activeSource) ? 0
                 : LibraryStore.SOURCE_MOVIENATION.equals(activeSource) ? 2 : 1;
         if (feeds[selected] != null) {
-            for (HomeFeed.NetworkBadge badge : feeds[selected].networks) {
-                if (!SouthMovies.MN.equals(badge.path)) combined.networks.add(badge);
-            }
             combined.latestEpisodes.addAll(feeds[selected].latestEpisodes);
             combined.topMovies.addAll(feeds[selected].topMovies);
             combined.topSeries.addAll(feeds[selected].topSeries);
         }
-        combined.networks.add(0, new HomeFeed.NetworkBadge("South Hindi Dub Movies", SouthMovies.MN, 0xFFF59E0B));
+        CatalogCategory south = CatalogCategory.SOUTH;
+        combined.networks.add(new HomeFeed.NetworkBadge(south.label, south.mm, 0xFFF59E0B));
+        int[] colors = {0xFFE50914, 0xFF38BDF8, 0xFFA855F7, 0xFF22C55E};
+        for (CatalogCategory category : CatalogCategory.values()) {
+            if (category == south || category == CatalogCategory.ALL || category == CatalogCategory.ADULT) continue;
+            combined.networks.add(new HomeFeed.NetworkBadge(category.label, category.mm,
+                    colors[combined.networks.size() % colors.length]));
+        }
         return combined;
     }
 
