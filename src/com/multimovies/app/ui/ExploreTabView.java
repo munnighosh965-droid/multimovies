@@ -128,8 +128,8 @@ public class ExploreTabView extends FrameLayout implements LibraryStore.OnSource
     /** External navigation entrypoint when HomeTabView network/shelf cards open Explore (keeps all three sources merged). */
     public void loadPath(String path, String label, final boolean reset) {
         String p = (path != null && !path.isEmpty() && !"/collections".equals(path)) ? path : "/";
-        if ("/south-hindi-dubbed/".equals(p)) {
-            loadCategory(null, p, null, reset);
+        if (SouthMovies.MN.equals(p)) {
+            loadCategory(SouthMovies.MM, SouthMovies.MN, SouthMovies.HD, reset);
             return;
         }
         for (String[] triple : TRIPLE_PATHS) {

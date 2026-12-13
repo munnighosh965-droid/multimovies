@@ -244,13 +244,13 @@ public class HomeTabView extends FrameLayout
                 : LibraryStore.SOURCE_MOVIENATION.equals(activeSource) ? 2 : 1;
         if (feeds[selected] != null) {
             for (HomeFeed.NetworkBadge badge : feeds[selected].networks) {
-                if (!"/south-hindi-dubbed/".equals(badge.path)) combined.networks.add(badge);
+                if (!SouthMovies.MN.equals(badge.path)) combined.networks.add(badge);
             }
             combined.latestEpisodes.addAll(feeds[selected].latestEpisodes);
             combined.topMovies.addAll(feeds[selected].topMovies);
             combined.topSeries.addAll(feeds[selected].topSeries);
         }
-        combined.networks.add(0, new HomeFeed.NetworkBadge("South Hindi Dub Movies", "/south-hindi-dubbed/", 0xFFF59E0B));
+        combined.networks.add(0, new HomeFeed.NetworkBadge("South Hindi Dub Movies", SouthMovies.MN, 0xFFF59E0B));
         return combined;
     }
 

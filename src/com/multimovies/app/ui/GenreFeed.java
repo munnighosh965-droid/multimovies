@@ -41,6 +41,7 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
     private final LibraryStore store;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService workers = Executors.newFixedThreadPool(2);
+    private final ExecutorService providers = Executors.newFixedThreadPool(3);
     private final LinearLayout chips, pages;
     final HorizontalScrollView bar;
     private final TextView heading, footer;
@@ -191,7 +192,7 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
                     }
                 }
                 CatalogPage response=adult ? store.getHdPlay4uApi().fetchAdultMovies(page,term)
-                        : south ? store.getMovieNationApi().fetchSouthHindiMovies(page,term)
+                        : south ? SouthMovies.search(store,providers,page,term)
                         : store.getApi().fetchCatalog(path,page);
                 main.post(()->accept(token,page,response));
             } catch(Exception unavailable){
@@ -303,5 +304,6 @@ final class GenreFeed extends LinearLayout implements ViewTreeObserver.OnScrollC
         disposed=true;
         main.removeCallbacksAndMessages(null);
         workers.shutdownNow();
+        providers.shutdownNow();
     }
 }

@@ -338,21 +338,6 @@ public class MovieNationApi {
         }
     }
 
-    public CatalogPage fetchSouthHindiMovies(int page, String query) throws IOException {
-        String term = query.trim().toLowerCase(java.util.Locale.ROOT);
-        for (int offset = 0; ; offset++) {
-            if (Thread.currentThread().isInterrupted()) throw new IOException("Cancelled");
-            CatalogPage batch = fetchCatalog("/south-hindi-dubbed/", page + offset);
-            if (term.isEmpty()) return batch;
-            for (int i = batch.items.size() - 1; i >= 0; i--) {
-                TitleItem item = batch.items.get(i);
-                if (!(item.title + " " + item.year).toLowerCase(java.util.Locale.ROOT).contains(term)) {
-                    batch.items.remove(i);
-                }
-            }
-            if (!batch.hasNext || !batch.items.isEmpty() || offset == 2) return batch;
-        }
-    }
 
     public CatalogPage fetchCatalog(String path, int page) throws IOException {
         String base = getBaseUrl();
