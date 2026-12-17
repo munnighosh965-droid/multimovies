@@ -149,10 +149,10 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         buildUi();
         if (previewItem != null) {
             bindPreview(previewItem);
-            if (!previewItem.year.isEmpty()) addMetaPill(previewItem.year,false);
-            if (!previewItem.quality.isEmpty()) addMetaPill(previewItem.quality,true);
-            if (!previewItem.rating.isEmpty()) addMetaPill("★ " + previewItem.rating,true);
-            overviewTv.setText(previewItem.overview);
+            if (hasText(previewItem.year)) addMetaPill(previewItem.year,false);
+            if (hasText(previewItem.quality)) addMetaPill(previewItem.quality,true);
+            if (hasText(previewItem.rating)) addMetaPill("★ " + previewItem.rating,true);
+            overviewTv.setText(safe(previewItem.overview));
         }
         loadDetail(0);
         if (transitionController != null) {
@@ -264,11 +264,11 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
                         .append("\nHighest listed resolution; HDPlay4u wins ties.");
                 for (TitleItem option : previewItem.sourceOptions) {
                     TextView choice = new TextView(this);
-                    choice.setText(option.sourceName() + " · " + (option.quality.isEmpty()
+                    choice.setText(option.sourceName() + " · " + (!hasText(option.quality)
                             ? "Quality unlisted" : option.quality));
                     choice.setTextColor(Color.WHITE);
                     choice.setPadding(0, GlassStyle.dp(this, 8), 0, GlassStyle.dp(this, 8));
-                    if (!option.source.equals(previewItem.source)) {
+                    if (!safe(option.source).equals(previewItem.source)) {
                         choice.setOnClickListener(v -> {
                             Intent alternate = new Intent(this, DetailActivity.class);
                             alternate.putExtra(EXTRA_ITEM, option);
@@ -592,10 +592,18 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
     private boolean playPending, loading;
     private int requestedSeason;
 
+    private static boolean hasText(String s) {
+        return s != null && !s.isEmpty();
+    }
+
+    private static String safe(String s) {
+        return s != null ? s : "";
+    }
+
     private void bindPreview(TitleItem item) {
-        titleTv.setText(item.title);
-        String bg = !item.backdrop.isEmpty() ? item.backdrop : item.poster;
-        String poster = !item.poster.isEmpty() ? item.poster : bg;
+        titleTv.setText(safe(item.title));
+        String bg = hasText(item.backdrop) ? item.backdrop : safe(item.poster);
+        String poster = hasText(item.poster) ? item.poster : bg;
         ImageLoader images = ImageLoader.get(this);
         if (!poster.equals(lastPoster)) {
             images.loadPoster(poster,posterImg,500);
@@ -628,6 +636,9 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
                 }
                 return;
             }
+            if(res==null){
+                return;
+            }
             boolean usable=!res.servers.isEmpty() || !res.episodes.isEmpty();
             if(complete || usable) {
                 detail=res;
@@ -655,13 +666,16 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
     }
 
     private void bindDetail(final TitleDetail d) {
+        if (d == null) {
+            return;
+        }
         if (d.item != null) {
-            if (previewItem != null && !previewItem.poster.isEmpty()
+            if (previewItem != null && hasText(previewItem.poster)
                     && (d.item.isMovieNation() || d.item.isHdPlay4u())) {
-                if (d.item.backdrop.isEmpty()) {
+                if (!hasText(d.item.backdrop)) {
                     d.item.backdrop = d.item.poster;
                 }
-                if (d.item.poster.isEmpty() || d.item.isMovieNation()) {
+                if (!hasText(d.item.poster) || d.item.isMovieNation()) {
                     d.item.poster = previewItem.poster;
                 }
             }
@@ -677,17 +691,18 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
                 }
             }
         }
-        genresTv.setText(d.genres);
-        genresTv.setVisibility(d.genres.isEmpty() ? View.GONE : View.VISIBLE);
+        String genres = safe(d.genres);
+        genresTv.setText(genres);
+        genresTv.setVisibility(genres.isEmpty() ? View.GONE : View.VISIBLE);
 
         metaRow.removeAllViews();
-        if (d.item != null && !d.item.year.isEmpty()) addMetaPill(d.item.year, false);
-        if (d.runtime != null && !d.runtime.isEmpty()) addMetaPill(d.runtime, false);
-        if (d.item != null && !d.item.quality.isEmpty()) addMetaPill(d.item.quality, true);
-        if (d.cert != null && !d.cert.isEmpty()) addMetaPill(d.cert, false);
-        if (d.item != null && !d.item.rating.isEmpty()) addMetaPill("★ " + d.item.rating, true);
+        if (d.item != null && hasText(d.item.year)) addMetaPill(d.item.year, false);
+        if (hasText(d.runtime)) addMetaPill(d.runtime, false);
+        if (d.item != null && hasText(d.item.quality)) addMetaPill(d.item.quality, true);
+        if (hasText(d.cert)) addMetaPill(d.cert, false);
+        if (d.item != null && hasText(d.item.rating)) addMetaPill("★ " + d.item.rating, true);
 
-        overviewTv.setText(d.overview);
+        overviewTv.setText(safe(d.overview));
         overviewTv.post(new Runnable() {
             @Override
             public void run() {
@@ -697,7 +712,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
             }
         });
 
-        if (d.trailerUrl != null && !d.trailerUrl.isEmpty()) {
+        if (hasText(d.trailerUrl)) {
             trailerBtn.setVisibility(View.VISIBLE);
             trailerBtn.setOnClickListener(new View.OnClickListener() {
                 @Override
@@ -889,7 +904,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
             tcLp.rightMargin = GlassStyle.dp(this, 8);
 
             TextView epTitle = new TextView(this);
-            epTitle.setText(ep.name.isEmpty() ? ("Episode " + ep.episode) : ep.name);
+            epTitle.setText(!hasText(ep.name) ? ("Episode " + ep.episode) : ep.name);
             epTitle.setTextColor(Color.WHITE);
             epTitle.setTextSize(13.5f);
             epTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -897,7 +912,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
             epTitle.setEllipsize(TextUtils.TruncateAt.END);
             textCol.addView(epTitle);
 
-            if (!ep.runtime.isEmpty()) {
+            if (hasText(ep.runtime)) {
                 TextView rt = new TextView(this);
                 rt.setText(ep.runtime);
                 rt.setTextColor(GlassStyle.COLOR_TEXT_MUTED);
@@ -905,7 +920,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
                 textCol.addView(rt);
             }
 
-            if (!ep.overview.isEmpty()) {
+            if (hasText(ep.overview)) {
                 TextView ov = new TextView(this);
                 ov.setText(ep.overview);
                 ov.setTextColor(GlassStyle.COLOR_TEXT_SECONDARY);
@@ -969,7 +984,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
                 GlassStyle.dp(this, 70), GlassStyle.dp(this, 70)));
 
         TextView name = new TextView(this);
-        name.setText(cm.name);
+        name.setText(safe(cm.name));
         name.setTextColor(Color.WHITE);
         name.setTextSize(11.5f);
         name.setTypeface(Typeface.DEFAULT_BOLD);
@@ -979,7 +994,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         name.setPadding(0, GlassStyle.dp(this, 5), 0, 0);
         box.addView(name);
 
-        if (!cm.role.isEmpty()) {
+        if (hasText(cm.role)) {
             TextView role = new TextView(this);
             role.setText(cm.role);
             role.setTextColor(GlassStyle.COLOR_TEXT_MUTED);

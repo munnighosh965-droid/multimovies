@@ -402,20 +402,23 @@ public class HdPlay4uApi {
             JSONObject movieJson = playObj.optJSONObject("movie");
             JSONObject meta = itemJson != null ? itemJson : movieJson;
             if (meta != null) {
-                String showTitle = meta.optString("show_title", "");
-                String mTitle = meta.optString("title", "");
+                String showTitle = optText(meta, "show_title");
+                String mTitle = optText(meta, "title");
                 item.title = !showTitle.isEmpty() ? showTitle : (!mTitle.isEmpty() ? mTitle : "Untitled");
-                detail.overview = meta.optString("overview", "");
+                detail.overview = optText(meta, "overview");
                 item.overview = detail.overview;
-                item.poster = upgradeTmdbPoster(meta.optString("poster",
-                        meta.optString("poster_thumb", "")), "w500");
-                item.backdrop = upgradeTmdbPoster(meta.optString("cover",
-                        meta.optString("landscape", meta.optString("thumbnail", item.poster))), "w1280");
+                String posterRaw = optText(meta, "poster");
+                if (posterRaw.isEmpty()) posterRaw = optText(meta, "poster_thumb");
+                item.poster = upgradeTmdbPoster(posterRaw, "w500");
+                String coverRaw = optText(meta, "cover");
+                if (coverRaw.isEmpty()) coverRaw = optText(meta, "landscape");
+                if (coverRaw.isEmpty()) coverRaw = optText(meta, "thumbnail");
+                item.backdrop = upgradeTmdbPoster(!coverRaw.isEmpty() ? coverRaw : item.poster, "w1280");
                 if (item.poster.isEmpty()) {
                     item.poster = item.backdrop;
                 }
 
-                String relDate = meta.optString("release_date", "");
+                String relDate = optText(meta, "release_date");
                 Matcher ym = P_YEAR_FOUR.matcher(relDate);
                 if (ym.find()) {
                     item.year = ym.group(1);
@@ -428,8 +431,8 @@ public class HdPlay4uApi {
                 if (vote > 0) {
                     item.rating = String.format(Locale.US, "%.1f", vote);
                 }
-                detail.cert = meta.optString("age_rating", "");
-                String tKey = meta.optString("trailer_key", "");
+                detail.cert = optText(meta, "age_rating");
+                String tKey = optText(meta, "trailer_key");
                 if (!tKey.isEmpty()) {
                     detail.trailerUrl = "https://www.youtube.com/watch?v=" + tKey;
                 }
@@ -506,8 +509,8 @@ public class HdPlay4uApi {
             if (!sTitle.isEmpty()) {
                 item.title = sTitle;
             }
-            if (detail.overview.isEmpty()) {
-                detail.overview = seriesObj.optString("overview", "");
+            if (detail.overview == null || detail.overview.isEmpty()) {
+                detail.overview = optText(seriesObj, "overview");
                 item.overview = detail.overview;
             }
             String sPoster = upgradeTmdbPoster(seriesObj.optString("poster", ""), "w500");
@@ -853,6 +856,12 @@ public class HdPlay4uApi {
         copy.label = src.label;
         copy.source = src.source;
         return copy;
+    }
+
+    private static String optText(JSONObject obj, String key) {
+        if (obj == null || obj.isNull(key)) return "";
+        String v = obj.optString(key, "");
+        return "null".equals(v) ? "" : v;
     }
 
     private static String stripTags(String html) {

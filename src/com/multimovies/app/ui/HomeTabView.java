@@ -552,9 +552,10 @@ public class HomeTabView extends FrameLayout
     }
 
     private static boolean sameHero(TitleItem a, TitleItem b) {
-        return (a.source.equals(b.source) && a.url.equals(b.url)) ||
-                (a.title.equalsIgnoreCase(b.title) && a.year.equals(b.year)) ||
-                (!a.poster.isEmpty() && a.poster.equals(b.poster));
+        return (a.source != null && a.source.equals(b.source) && a.url != null && a.url.equals(b.url)) ||
+                (a.title != null && b.title != null && a.title.equalsIgnoreCase(b.title)
+                        && (a.year != null ? a.year.equals(b.year) : b.year == null)) ||
+                (a.poster != null && !a.poster.isEmpty() && a.poster.equals(b.poster));
     }
 
     private void advanceHero(int step) {
@@ -608,10 +609,10 @@ public class HomeTabView extends FrameLayout
         heroTitle.setText(item.title);
 
         StringBuilder meta = new StringBuilder();
-        if (!item.rating.isEmpty()) meta.append("★ ").append(item.rating);
-        if (!item.year.isEmpty()) meta.append(meta.length() > 0 ? "  ·  " : "").append(item.year);
+        if (item.rating != null && !item.rating.isEmpty()) meta.append("★ ").append(item.rating);
+        if (item.year != null && !item.year.isEmpty()) meta.append(meta.length() > 0 ? "  ·  " : "").append(item.year);
         meta.append(meta.length() > 0 ? "  ·  " : "").append(item.isSeries() ? "Series" : "Movie");
-        if (!item.quality.isEmpty()) meta.append("  ·  ").append(item.quality);
+        if (item.quality != null && !item.quality.isEmpty()) meta.append("  ·  ").append(item.quality);
         heroMeta.setText(meta.toString());
 
         heroOverview.setText(item.overview);
@@ -654,7 +655,8 @@ public class HomeTabView extends FrameLayout
             for (HomeFeed.Shelf shelf : f.shelves) {
                 if (i >= shelf.items.size()) continue;
                 TitleItem item = shelf.items.get(i);
-                posters.add(item.poster.isEmpty() ? item.backdrop : item.poster);
+                String art = (item.poster != null && !item.poster.isEmpty()) ? item.poster : item.backdrop;
+                if (art != null && !art.isEmpty()) posters.add(art);
             }
         }
         loader.preload(posters, 342, ImageLoader.PRIORITY_VISIBLE);
@@ -971,8 +973,8 @@ public class HomeTabView extends FrameLayout
             info.addView(t);
 
             TextView meta = new TextView(ctx);
-            String m = (!item.year.isEmpty() ? item.year + "  ·  " : "")
-                    + (!item.rating.isEmpty() ? "★ " + item.rating : "");
+            String m = ((item.year != null && !item.year.isEmpty()) ? item.year + "  ·  " : "")
+                    + ((item.rating != null && !item.rating.isEmpty()) ? "★ " + item.rating : "");
             meta.setText(m);
             meta.setTextColor(GlassStyle.COLOR_GOLD);
             meta.setTextSize(11.5f);

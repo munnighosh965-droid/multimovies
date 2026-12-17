@@ -30,6 +30,7 @@ public class TitleItem implements Serializable, Cloneable {
 
     public TitleItem() {
         this.title = "";
+        this.slug = "";
         this.url = "";
         this.type = "movie";
         this.year = "";

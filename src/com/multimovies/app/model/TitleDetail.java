@@ -6,11 +6,11 @@ import java.util.List;
 /** Parsed detail view data for a movie or TV series episode. */
 public class TitleDetail {
     public TitleItem item;
-    public String genres;
-    public String runtime;
-    public String cert;
-    public String overview;
-    public String trailerUrl;
+    public String genres = "";
+    public String runtime = "";
+    public String cert = "";
+    public String overview = "";
+    public String trailerUrl = "";
     public int currentSeason = 1;
     public int currentEpisode = 1;
     public final List<SeasonInfo> seasons = new ArrayList<SeasonInfo>();
@@ -23,11 +23,11 @@ public class TitleDetail {
     public TitleDetail snapshot() {
         TitleDetail d = new TitleDetail();
         d.item = item == null ? null : item.copyForCatalog();
-        d.genres = genres;
-        d.runtime = runtime;
-        d.cert = cert;
-        d.overview = overview;
-        d.trailerUrl = trailerUrl;
+        d.genres = genres != null ? genres : "";
+        d.runtime = runtime != null ? runtime : "";
+        d.cert = cert != null ? cert : "";
+        d.overview = overview != null ? overview : "";
+        d.trailerUrl = trailerUrl != null ? trailerUrl : "";
         d.currentSeason = currentSeason;
         d.currentEpisode = currentEpisode;
         d.seasons.addAll(seasons);

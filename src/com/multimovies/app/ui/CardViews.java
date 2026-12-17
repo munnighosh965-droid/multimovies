@@ -105,7 +105,7 @@ public final class CardViews {
         artBox.addView(poster, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         ImageLoader.get(ctx).loadPoster(
-                !item.poster.isEmpty() ? item.poster : item.backdrop, poster, widthPx);
+                (item.poster != null && !item.poster.isEmpty()) ? item.poster : item.backdrop, poster, widthPx);
 
         View fade = new View(ctx);
         fade.setBackground(GlassStyle.cardBottomFade(GlassStyle.dp(ctx, 14)));
@@ -221,7 +221,7 @@ public final class CardViews {
         box.addView(img, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         ImageLoader.get(ctx).load(
-                !item.backdrop.isEmpty() ? item.backdrop : item.poster, img, widthPx);
+                (item.backdrop != null && !item.backdrop.isEmpty()) ? item.backdrop : item.poster, img, widthPx);
 
         View fade = new View(ctx);
         fade.setBackground(GlassStyle.cardBottomFade(GlassStyle.dp(ctx, 14)));
@@ -298,7 +298,7 @@ public final class CardViews {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         ImageLoader.get(ctx).load(ep.stillUrl, img, widthPx);
 
-        if (!ep.badge.isEmpty()) {
+        if (ep.badge != null && !ep.badge.isEmpty()) {
             TextView pill = new TextView(ctx);
             pill.setText(ep.badge);
             pill.setTextColor(Color.WHITE);

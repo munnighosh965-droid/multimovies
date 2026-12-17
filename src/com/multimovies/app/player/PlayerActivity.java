@@ -486,15 +486,15 @@ public class PlayerActivity extends Activity {
         int selected = -1;
         for (int i = 0; i < names.length; i++) {
             TitleItem option = sourceOptions.get(i);
-            names[i] = option.sourceName() + (option.quality.isEmpty() ? "" : " · " + option.quality);
-            if (option.source.equals(item.source)) selected = i;
+            names[i] = option.sourceName() + (option.quality == null || option.quality.isEmpty() ? "" : " · " + option.quality);
+            if (option.source != null && option.source.equals(item.source)) selected = i;
         }
         new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle("Playback source")
                 .setSingleChoiceItems(names, selected, (dialog, which) -> {
                     dialog.dismiss();
                     TitleItem option = sourceOptions.get(which);
-                    if (!option.source.equals(item.source)) switchSource(option);
+                    if (option.source != null && !option.source.equals(item.source)) switchSource(option);
 
                 }).show();
     }

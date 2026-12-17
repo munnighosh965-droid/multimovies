@@ -9,6 +9,6 @@ public class SeasonInfo implements Serializable {
 
     public SeasonInfo(int seasonNumber, String label) {
         this.seasonNumber = seasonNumber;
-        this.label = label;
+        this.label = label != null ? label : "";
     }
 }

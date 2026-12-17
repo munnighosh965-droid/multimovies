@@ -12,8 +12,8 @@ public class HomeFeed {
         public final int accentColor;
 
         public NetworkBadge(String name, String path, int accentColor) {
-            this.name = name;
-            this.path = path;
+            this.name = name != null ? name : "";
+            this.path = path != null ? path : "";
             this.accentColor = accentColor;
         }
     }
@@ -25,8 +25,8 @@ public class HomeFeed {
         public final List<TitleItem> items = new ArrayList<TitleItem>();
 
         public Shelf(String kicker, String title, String actionPath) {
-            this.kicker = kicker;
-            this.title = title;
+            this.kicker = kicker != null ? kicker : "";
+            this.title = title != null ? title : "";
             this.actionPath = actionPath;
         }
     }
@@ -39,11 +39,11 @@ public class HomeFeed {
         public final String url;
 
         public EpisodeCard(String seriesTitle, String episodeTitle, String badge, String stillUrl, String url) {
-            this.seriesTitle = seriesTitle;
-            this.episodeTitle = episodeTitle;
-            this.badge = badge;
-            this.stillUrl = stillUrl;
-            this.url = url;
+            this.seriesTitle = seriesTitle != null ? seriesTitle : "";
+            this.episodeTitle = episodeTitle != null ? episodeTitle : "";
+            this.badge = badge != null ? badge : "";
+            this.stillUrl = stillUrl != null ? stillUrl : "";
+            this.url = url != null ? url : "";
         }
     }
 
