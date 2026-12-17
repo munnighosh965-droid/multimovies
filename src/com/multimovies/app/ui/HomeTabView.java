@@ -64,6 +64,21 @@ public class HomeTabView extends FrameLayout
     private int heroRequest;
     private boolean advancing;
     private boolean topShowMovies = true;
+    private boolean isActive = true;
+    private boolean pendingRender = false;
+
+    private static final class SessionSnapshot {
+        String sourceKey;
+        HomeFeed[] feeds;
+        HomeFeed merged;
+        int heroIndex;
+        boolean topShowMovies = true;
+        int scrollY;
+        boolean allSettled;
+        long updatedAtMs;
+    }
+
+    private static SessionSnapshot sessionCache;
 
     private ImageView heroBackdrop;
     private TextView heroTitle;
@@ -78,7 +93,11 @@ public class HomeTabView extends FrameLayout
     private final Runnable heroAutoTask = new Runnable() {
         @Override
         public void run() {
-            if (feed != null && heroView!=null) {
+            if (!isActive && heroView != null) {
+            handler.removeCallbacks(heroAutoTask);
+            return;
+        }
+        if (feed != null && heroView!=null) {
                 if (!advancing && heroSlides.size()>1) advanceHero(1);
                 handler.postDelayed(this, 5500L);
             }
@@ -158,12 +177,74 @@ public class HomeTabView extends FrameLayout
 
     private int feedRequest;
 
+    private String currentSourceKey() {
+        return store.getActiveSource() + "\n" + store.getMovieNationBaseUrl()
+                + "\n" + store.getHdPlay4uBaseUrl();
+    }
+
+    private void snapshotPosition() {
+        if (sessionCache != null && currentSourceKey().equals(sessionCache.sourceKey)) {
+            sessionCache.heroIndex = heroIndex;
+            sessionCache.topShowMovies = topShowMovies;
+            if (scrollView != null) {
+                sessionCache.scrollY = scrollView.getScrollY();
+            }
+        }
+    }
+
+    public void setActive(boolean active) {
+        if (this.isActive == active) {
+            return;
+        }
+        this.isActive = active;
+        handler.removeCallbacks(heroAutoTask);
+        if (active) {
+            if (pendingRender && feed != null) {
+                pendingRender = false;
+                renderFeed();
+            }
+            if (feed != null && heroSlides.size() > 1) {
+                handler.postDelayed(heroAutoTask, 5500L);
+            }
+        } else {
+            snapshotPosition();
+        }
+    }
+
     public void loadFeed() {
         errorBox.setVisibility(View.GONE);
         final List<TitleItem> history = store.getHistory();
         final String activeSrc = store.getActiveSource();
+        final String sourceKey = currentSourceKey();
         final int request = ++feedRequest;
         final HomeFeed[] feeds = new HomeFeed[3];
+
+        SessionSnapshot cached = sessionCache;
+        if (feed == null && cached != null && sourceKey.equals(cached.sourceKey) && cached.merged != null) {
+            if (cached.feeds != null) {
+                System.arraycopy(cached.feeds, 0, feeds, 0, Math.min(feeds.length, cached.feeds.length));
+            }
+            feed = cached.merged;
+            heroIndex = Math.max(0, Math.min(cached.heroIndex, Math.max(0, feed.heroSlides.size() - 1)));
+            topShowMovies = cached.topShowMovies;
+            preloadHomeArtwork(feed);
+            loadingSpinner.setVisibility(View.GONE);
+            renderFeed();
+            final int restoreScrollY = cached.scrollY;
+            if (restoreScrollY > 0) {
+                scrollView.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        scrollView.scrollTo(0, restoreScrollY);
+                    }
+                });
+            }
+            if (cached.allSettled
+                    && (android.os.SystemClock.elapsedRealtime() - cached.updatedAtMs) < 300_000L) {
+                return;
+            }
+        }
+
         if (feed == null) {
             HomeFeed[] boot = BootstrapCache.loadHomeFeeds(getContext());
             boolean hasBoot = false;
@@ -186,9 +267,25 @@ public class HomeTabView extends FrameLayout
         final Runnable refresh = () -> {
             if (request != feedRequest) return;
             feed = mergedHome(feeds, activeSrc);
+            SessionSnapshot snap = new SessionSnapshot();
+            snap.sourceKey = sourceKey;
+            snap.feeds = new HomeFeed[]{feeds[0], feeds[1], feeds[2]};
+            snap.merged = feed;
+            snap.heroIndex = heroIndex;
+            snap.topShowMovies = topShowMovies;
+            snap.scrollY = scrollView != null ? scrollView.getScrollY() : 0;
+            snap.allSettled = finished[0] >= feeds.length;
+            snap.updatedAtMs = android.os.SystemClock.elapsedRealtime();
+            sessionCache = snap;
+
             preloadHomeArtwork(feed);
             loadingSpinner.setVisibility(View.GONE);
-            renderFeed();
+            if (!isActive && heroView != null) {
+                pendingRender = true;
+            } else {
+                pendingRender = false;
+                renderFeed();
+            }
         };
         for (int i = 0; i < feeds.length; i++) {
             final int index = i;
@@ -214,6 +311,10 @@ public class HomeTabView extends FrameLayout
                     } else if (finished[0] == feeds.length && feed == null) {
                         loadingSpinner.setVisibility(View.GONE);
                         errorBox.setVisibility(View.VISIBLE);
+                    } else if (finished[0] == feeds.length && sessionCache != null
+                            && sourceKey.equals(sessionCache.sourceKey)) {
+                        sessionCache.allSettled = true;
+                        sessionCache.updatedAtMs = android.os.SystemClock.elapsedRealtime();
                     }
                 });
             });
@@ -267,8 +368,12 @@ public class HomeTabView extends FrameLayout
             heroSlides=feed.heroSlides;
             heroView=buildHeroSection();
             rootList.addView(heroView);
-            showHeroSlide(0,null);
-            handler.postDelayed(heroAutoTask,5500L);
+            int startIdx = (heroIndex >= 0 && heroIndex < heroSlides.size()) ? heroIndex : 0;
+            showHeroSlide(startIdx,null);
+            if (isActive) {
+                handler.removeCallbacks(heroAutoTask);
+                handler.postDelayed(heroAutoTask,5500L);
+            }
         } else if (heroView!=null && !advancing && !feed.heroSlides.isEmpty()) {
             TitleItem current=heroSlides.get(heroIndex);
             List<TitleItem> updated=new ArrayList<>(feed.heroSlides);
@@ -396,7 +501,7 @@ public class HomeTabView extends FrameLayout
             @Override
             public void onClick(View v) {
                 if (feed != null && !heroSlides.isEmpty()) {
-                    CardViews.openArtwork(heroBackdrop, heroSlides.get(heroIndex), true);
+                    CardViews.openArtwork(heroBackdrop, heroSlides.get(heroIndex), true, 0);
                 }
             }
         });
@@ -439,7 +544,7 @@ public class HomeTabView extends FrameLayout
             @Override
             public void onClick(View v) {
                 if (feed != null && !heroSlides.isEmpty()) {
-                    CardViews.openArtwork(heroBackdrop, heroSlides.get(heroIndex), true);
+                    CardViews.openArtwork(heroBackdrop, heroSlides.get(heroIndex), true, 0);
                 }
             }
         });
@@ -513,6 +618,9 @@ public class HomeTabView extends FrameLayout
         refreshHeroSaveIcon(item);
 
         drawHeroDots(index);
+        if (sessionCache != null && currentSourceKey().equals(sessionCache.sourceKey)) {
+            sessionCache.heroIndex = index;
+        }
     }
 
     private void drawHeroDots(int index) {
@@ -809,6 +917,9 @@ public class HomeTabView extends FrameLayout
         if (feed == null || topListRows == null) {
             return;
         }
+        if (sessionCache != null && currentSourceKey().equals(sessionCache.sourceKey)) {
+            sessionCache.topShowMovies = topShowMovies;
+        }
         topMoviesTab.setBackground(topShowMovies
                 ? GlassStyle.tintedAccentButton(getContext(), 18)
                 : GlassStyle.glassPanel(getContext(), 18, 0x1EFFFFFF, 0x30FFFFFF));
@@ -877,7 +988,7 @@ public class HomeTabView extends FrameLayout
             row.setOnClickListener(new OnClickListener() {
                 @Override
                 public void onClick(View v) {
-                    CardViews.openArtwork(thumb, item, false);
+                    CardViews.openArtwork(thumb, item, false, 8);
                 }
             });
             topListRows.addView(row);
@@ -936,10 +1047,13 @@ public class HomeTabView extends FrameLayout
 
     @Override
     public void onSourceChanged(String activeSource) {
+        sessionCache = null;
+        pendingRender = false;
         handler.removeCallbacks(heroAutoTask);
         heroRequest++;
         advancing=false;
         heroView=null;
+        heroIndex=0;
         heroSlides=java.util.Collections.emptyList();
         feed = null;
         rootList.removeAllViews();
@@ -958,6 +1072,7 @@ public class HomeTabView extends FrameLayout
     }
 
     public void destroy() {
+        snapshotPosition();
         heroRequest++;
         genres.destroy();
         store.removeListener(this);

@@ -30,14 +30,18 @@ public final class CardViews {
         openDetail(ctx,item,false);
     }
     static void openDetail(Context ctx,TitleItem item,boolean play) {
-        launchDetail(ctx,item,play,null,false);
+        launchDetail(ctx,item,play,null,false,0);
     }
 
     static void openArtwork(ImageView art, TitleItem item, boolean wide) {
-        launchDetail(art.getContext(),item,false,art,wide);
+        openArtwork(art,item,wide,wide ? 0 : 14);
     }
 
-    private static void launchDetail(Context ctx, TitleItem item, boolean play, ImageView art, boolean wide) {
+    static void openArtwork(ImageView art, TitleItem item, boolean wide, int cornerDp) {
+        launchDetail(art.getContext(),item,false,art,wide,cornerDp);
+    }
+
+    private static void launchDetail(Context ctx, TitleItem item, boolean play, ImageView art, boolean wide, int cornerDp) {
         if (item == null || item.url == null || item.url.isEmpty()) {
             return;
         }
@@ -49,22 +53,12 @@ public final class CardViews {
         intent.putExtra("quickPlay",play);
         if (ctx instanceof android.app.Activity && SpatialMotion.enabled(ctx)) {
             android.app.Activity from = (android.app.Activity) ctx;
-            if (art != null && art.isShown() && art.isAttachedToWindow() && art.getDrawable() != null
-                    && art.getWidth() > 0 && art.getHeight() > 0
-                    && from.getWindow().hasFeature(android.view.Window.FEATURE_ACTIVITY_TRANSITIONS)) {
-                // Each card gets its own identity, including duplicate titles on different shelves.
-                String name = "art-" + System.identityHashCode(art);
-                art.setTransitionName(name);
-                intent.putExtra("sharedArtwork", name);
-                intent.putExtra("wideArtwork", wide);
-                from.getWindow().setExitTransition(null);
-                from.getWindow().setReenterTransition(null);
-                from.startActivity(intent, android.app.ActivityOptions
-                        .makeSceneTransitionAnimation(from, art, name).toBundle());
-                return;
+            long transitionId = DetailTransition.capture(art, wide, cornerDp);
+            if (transitionId > 0L) {
+                intent.putExtra(DetailActivity.EXTRA_TRANSITION_ID, transitionId);
             }
             from.startActivity(intent);
-            from.overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out);
+            from.overridePendingTransition(0, 0);
             return;
         }
         ctx.startActivity(intent);
@@ -107,6 +101,7 @@ public final class CardViews {
 
         ImageView poster = new ImageView(ctx);
         poster.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        GlassStyle.clipRounded(poster, 14);
         artBox.addView(poster, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         ImageLoader.get(ctx).loadPoster(
@@ -205,7 +200,7 @@ public final class CardViews {
         card.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openArtwork(poster, item, false);
+                openArtwork(poster, item, false, 14);
             }
         });
         return card;
@@ -281,7 +276,7 @@ public final class CardViews {
         card.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                openArtwork(img, item, true);
+                openArtwork(img, item, true, 14);
             }
         });
         return card;

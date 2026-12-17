@@ -176,8 +176,6 @@ final class SpatialGallery {
         } else if ("open".equals(action)) {
             returning=true;
             CardViews.openDetail(host.getContext(),item);
-            if (SpatialMotion.enabled(host.getContext()) && host.getContext() instanceof android.app.Activity)
-                ((android.app.Activity)host.getContext()).overridePendingTransition(android.R.anim.fade_in,android.R.anim.fade_out);
         } else if ("menu".equals(action)) {
             js("release()");
             web.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);

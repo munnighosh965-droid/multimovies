@@ -7,6 +7,7 @@ import android.content.DialogInterface;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -53,6 +54,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
     public static final String EXTRA_URL = "url";
     public static final String EXTRA_SOURCE = "source";
     public static final String EXTRA_ITEM = "item";
+    public static final String EXTRA_TRANSITION_ID = "transitionId";
 
     private String targetUrl;
     private String source = LibraryStore.SOURCE_MULTIMOVIES;
@@ -65,11 +67,17 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
     private final Handler handler = new Handler(Looper.getMainLooper());
 
     private FrameLayout root;
+    private View bgView;
+    private FrameLayout foregroundLayer;
     private ScrollView scroll;
     private LinearLayout content;
     private ImageView ambientBlurImg;
     private ImageView backdropImg;
     private ImageView posterImg;
+    private DetailTransition.Handoff transitionHandoff;
+    private DetailTransition.Controller transitionController;
+    private boolean closing = false;
+    private boolean recreated = false;
     private TextView titleTv;
     private TextView genresTv;
     private LinearLayout metaRow;
@@ -98,6 +106,17 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN);
+
+        recreated = savedInstanceState != null;
+        long tid = getIntent().getLongExtra(EXTRA_TRANSITION_ID, -1L);
+        if (recreated) {
+            DetailTransition.discard(tid);
+        } else {
+            transitionHandoff = DetailTransition.take(tid);
+        }
 
         store = LibraryStore.get(this);
         store.addListener(this);
@@ -123,6 +142,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         }
         if (targetUrl == null || targetUrl.isEmpty()) {
             finish();
+            overridePendingTransition(0, 0);
             return;
         }
 
@@ -135,11 +155,18 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
             overviewTv.setText(previewItem.overview);
         }
         loadDetail(0);
+        if (transitionController != null) {
+            transitionController.startEnter(!recreated && SpatialMotion.enabled(this));
+        }
     }
 
     private void buildUi() {
         root = new FrameLayout(this);
-        root.setBackgroundColor(GlassStyle.COLOR_BG);
+
+        bgView = new View(this);
+        bgView.setBackgroundColor(GlassStyle.COLOR_BG);
+        root.addView(bgView, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         ambientBlurImg = new ImageView(this);
         ambientBlurImg.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -147,6 +174,10 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         GlassStyle.applyAmbientBlur(ambientBlurImg, 48f);
         root.addView(ambientBlurImg, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, GlassStyle.dp(this, 420)));
+
+        foregroundLayer = new FrameLayout(this);
+        root.addView(foregroundLayer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         scroll = new ScrollView(this);
         scroll.setVerticalScrollBarEnabled(false);
@@ -245,6 +276,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
                             alternate.putExtra(EXTRA_SOURCE, option.source);
                             alternate.putExtra(PlayerActivity.EXTRA_SOURCE_OPTIONS, previewItem.sourceOptions);
                             startActivity(alternate);
+                            overridePendingTransition(0, 0);
                         });
                     }
                     body.addView(choice);
@@ -473,7 +505,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
 
         content.addView(body);
         scroll.addView(content);
-        root.addView(scroll);
+        foregroundLayer.addView(scroll);
 
         // Floating Back Button
         ImageView back = new ImageView(this);
@@ -484,37 +516,52 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         back.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                finishAfterTransition();
+                closeDetail();
             }
         });
         FrameLayout.LayoutParams backLp = new FrameLayout.LayoutParams(
                 GlassStyle.dp(this, 40), GlassStyle.dp(this, 40), Gravity.TOP | Gravity.START);
         backLp.setMargins(GlassStyle.dp(this, 14), getStatusBarHeight() + GlassStyle.dp(this, 10), 0, 0);
-        root.addView(back, backLp);
+        foregroundLayer.addView(back, backLp);
 
-        String shared = getIntent().getStringExtra("sharedArtwork");
-        if (shared != null) {
-            ImageView destination = getIntent().getBooleanExtra("wideArtwork", false) ? backdropImg : posterImg;
-            destination.setTransitionName(shared);
-            getWindow().setSharedElementEnterTransition(artworkMotion(330));
-            getWindow().setSharedElementReturnTransition(artworkMotion(245));
-            getWindow().setEnterTransition(new android.transition.Fade(android.transition.Fade.IN)
-                    .setStartDelay(45).setDuration(220));
-            getWindow().setReturnTransition(new android.transition.Fade(android.transition.Fade.OUT)
-                    .setDuration(155));
-            getWindow().setTransitionBackgroundFadeDuration(220);
-        }
+        int flyIndex = (transitionHandoff != null && transitionHandoff.wide) ? 2 : 3;
+        transitionController = new DetailTransition.Controller(
+                this, transitionHandoff, root, bgView, ambientBlurImg,
+                foregroundLayer, scroll, backdropImg, posterImg, flyIndex);
         setContentView(root);
     }
 
-    private static android.transition.Transition artworkMotion(int duration) {
-        android.transition.TransitionSet motion = new android.transition.TransitionSet();
-        motion.addTransition(new android.transition.ChangeBounds());
-        motion.addTransition(new android.transition.ChangeTransform());
-        motion.addTransition(new android.transition.ChangeImageTransform());
-        motion.setDuration(duration);
-        motion.setInterpolator(new android.view.animation.PathInterpolator(.22f, .72f, .18f, 1f));
-        return motion;
+    private void closeDetail() {
+        if (closing) {
+            return;
+        }
+        closing = true;
+        DetailLoader.detach(episodeRequest);
+        DetailLoader.detach(request);
+        if (transitionController == null) {
+            finish();
+            overridePendingTransition(0, 0);
+            return;
+        }
+        transitionController.startClose(SpatialMotion.enabled(this), new Runnable() {
+            @Override
+            public void run() {
+                if (!isFinishing()) {
+                    finish();
+                    overridePendingTransition(0, 0);
+                }
+            }
+        });
+    }
+
+    @Override
+    public void onBackPressed() {
+        closeDetail();
+    }
+
+    @Override
+    public void finishAfterTransition() {
+        closeDetail();
     }
 
     private ImageView makeCircleAction(int resId) {
@@ -594,7 +641,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
     }
 
     private void tryPendingPlay() {
-        if(detail==null || !hasWindowFocus() || isFinishing())return;
+        if(detail==null || closing || !hasWindowFocus() || isFinishing())return;
         if(playPending || getIntent().getBooleanExtra("quickPlay",false)){
             playPending=false;
             getIntent().removeExtra("quickPlay");
@@ -1017,7 +1064,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
     }
 
     private void openPlayer(Intent intent) {
-        if(openingPlayer || isFinishing() || !hasWindowFocus())return;
+        if(openingPlayer || closing || isFinishing() || !hasWindowFocus())return;
         DetailLoader.detach(episodeRequest);
         openingPlayer=true;
         startActivity(intent);
@@ -1212,6 +1259,9 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
 
     @Override
     protected void onDestroy() {
+        if (transitionController != null) {
+            transitionController.destroy();
+        }
         DetailLoader.detach(episodeRequest);
         DetailLoader.detach(request);
         store.removeListener(this);
