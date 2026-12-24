@@ -42,7 +42,7 @@ public class MovieNationApi {
     }
 
     public static final String DEFAULT_BASE_URL = "https://movienation.bond";
-    private static final String DEFAULT_BOLLYDRIVE = "https://bollydrive.bond";
+    private static final String DEFAULT_BOLLYDRIVE = "https://bollydrive.hair";
     private static final String DEFAULT_IMDB_PLAY = "https://salov447hev.com/play/";
     private static final long MOVIENATION_ID_OFFSET = 2_000_000_000L;
     private static final long HEALTH_CACHE_MS = 10 * 60 * 1000L;

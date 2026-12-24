@@ -9,8 +9,12 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.ConnectException;
 import java.net.HttpURLConnection;
+import java.net.NoRouteToHostException;
+import java.net.SocketTimeoutException;
 import java.net.URL;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -25,11 +29,14 @@ public class HttpClient {
             "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 "
                     + "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36";
 
-    private static final int CONNECT_TIMEOUT_MS = 8000;
+    private static final int CONNECT_TIMEOUT_MS = 5000;
     private static final int READ_TIMEOUT_MS = 14000;
+    private static final int PROBE_CONNECT_TIMEOUT_MS = 4000;
+    private static final int PROBE_READ_TIMEOUT_MS = 5000;
     private static final int MAX_REDIRECTS = 5;
     private static final long PERM_REDIRECT_TTL_MS = 30 * 60 * 1000L;
     private static final long TEMP_REDIRECT_TTL_MS = 5 * 60 * 1000L;
+    private static final long UNREACHABLE_TTL_MS = 30 * 1000L;
 
     private static final class OriginMapping {
         final String targetOrigin;
@@ -43,6 +50,10 @@ public class HttpClient {
 
     private static final ConcurrentHashMap<String, OriginMapping> ORIGIN_CACHE =
             new ConcurrentHashMap<String, OriginMapping>();
+    private static final ConcurrentHashMap<String, Long> UNREACHABLE_CACHE =
+            new ConcurrentHashMap<String, Long>();
+    private static final ConcurrentHashMap<String, Object> ORIGIN_LOCKS =
+            new ConcurrentHashMap<String, Object>();
 
     static {
         System.setProperty("http.keepAlive", "true");
@@ -50,7 +61,6 @@ public class HttpClient {
     }
 
     private final AppCookieStore cookieStore;
-    private final Object resolveLock = new Object();
     private volatile String cachedCsrf = "";
 
     public HttpClient(Context context) {
@@ -191,7 +201,30 @@ public class HttpClient {
         String origin = extractOrigin(baseUrl);
         if (!origin.isEmpty()) {
             ORIGIN_CACHE.remove(origin);
+            UNREACHABLE_CACHE.remove(origin);
         }
+    }
+
+    private static Object getOriginLock(String origin) {
+        Object lock = ORIGIN_LOCKS.get(origin);
+        if (lock != null) {
+            return lock;
+        }
+        Object fresh = new Object();
+        Object existing = ORIGIN_LOCKS.putIfAbsent(origin, fresh);
+        return existing != null ? existing : fresh;
+    }
+
+    private static boolean isTemporarilyUnreachable(String origin) {
+        Long until = UNREACHABLE_CACHE.get(origin);
+        if (until == null) {
+            return false;
+        }
+        if (System.currentTimeMillis() > until) {
+            UNREACHABLE_CACHE.remove(origin, until);
+            return false;
+        }
+        return true;
     }
 
     /** Resolves permanent/mirror redirects once (HEAD then fallback GET) and caches the target origin. */
@@ -200,35 +233,55 @@ public class HttpClient {
         if (origin.isEmpty()) {
             return configuredBase;
         }
+        long now = System.currentTimeMillis();
         OriginMapping cached = ORIGIN_CACHE.get(origin);
-        if (cached != null && System.currentTimeMillis() <= cached.expiresAtMs) {
+        if (cached != null && now <= cached.expiresAtMs) {
             return cached.targetOrigin;
         }
-        synchronized (resolveLock) {
+        if (isTemporarilyUnreachable(origin)) {
+            return origin;
+        }
+        synchronized (getOriginLock(origin)) {
             OriginMapping recheck = ORIGIN_CACHE.get(origin);
             if (recheck != null && System.currentTimeMillis() <= recheck.expiresAtMs) {
                 return recheck.targetOrigin;
             }
-            String candidate = probeFinalOrigin(origin + "/", "HEAD", extraHeaders);
-            if (candidate == null || candidate.isEmpty()) {
-                candidate = probeFinalOrigin(origin + "/", "GET", extraHeaders);
+            if (isTemporarilyUnreachable(origin)) {
+                return origin;
+            }
+            boolean[] unreachable = {false};
+            String candidate = probeFinalOrigin(origin + "/", "HEAD", extraHeaders, unreachable);
+            if ((candidate == null || candidate.isEmpty()) && !unreachable[0]) {
+                candidate = probeFinalOrigin(origin + "/", "GET", extraHeaders, unreachable);
             }
             if (candidate != null && !candidate.isEmpty()) {
+                UNREACHABLE_CACHE.remove(origin);
+                if (candidate.equals(origin)) {
+                    OriginMapping prev = ORIGIN_CACHE.get(origin);
+                    if (prev == null || System.currentTimeMillis() > prev.expiresAtMs) {
+                        ORIGIN_CACHE.put(origin, new OriginMapping(
+                                origin, System.currentTimeMillis() + TEMP_REDIRECT_TTL_MS));
+                    }
+                }
                 return candidate;
+            }
+            if (unreachable[0]) {
+                UNREACHABLE_CACHE.put(origin, System.currentTimeMillis() + UNREACHABLE_TTL_MS);
             }
             return origin;
         }
     }
 
-    private String probeFinalOrigin(String startUrl, String method, Map<String, String> extraHeaders) {
+    private String probeFinalOrigin(String startUrl, String method, Map<String, String> extraHeaders,
+                                    boolean[] unreachable) {
         String current = startUrl;
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             HttpURLConnection conn = null;
             try {
                 conn = (HttpURLConnection) new URL(current).openConnection();
                 conn.setInstanceFollowRedirects(false);
-                conn.setConnectTimeout(6000);
-                conn.setReadTimeout(7000);
+                conn.setConnectTimeout(PROBE_CONNECT_TIMEOUT_MS);
+                conn.setReadTimeout(PROBE_READ_TIMEOUT_MS);
                 conn.setRequestMethod(method);
                 conn.setRequestProperty("User-Agent", USER_AGENT);
                 conn.setRequestProperty("Accept", "text/html,application/xhtml+xml,*/*;q=0.8");
@@ -259,7 +312,7 @@ public class HttpClient {
                     current = next;
                     continue;
                 }
-                if ("HEAD".equals(method) && (code == 405 || code == 403)) {
+                if ("HEAD".equals(method) && (code == 405 || code == 403 || code == 501)) {
                     String moved = extractOrigin(current);
                     if (!moved.isEmpty() && !moved.equals(extractOrigin(startUrl))) {
                         seedOriginMapping(extractOrigin(startUrl), moved, PERM_REDIRECT_TTL_MS);
@@ -272,7 +325,10 @@ public class HttpClient {
                     seedOriginMapping(extractOrigin(startUrl), resolved, PERM_REDIRECT_TTL_MS);
                 }
                 return resolved;
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                if (hop == 0 && unreachable != null && isUnreachableException(e)) {
+                    unreachable[0] = true;
+                }
                 return null;
             } finally {
                 if (conn != null) {
@@ -281,6 +337,13 @@ public class HttpClient {
             }
         }
         return extractOrigin(current);
+    }
+
+    private static boolean isUnreachableException(Exception e) {
+        return e instanceof SocketTimeoutException
+                || e instanceof ConnectException
+                || e instanceof UnknownHostException
+                || e instanceof NoRouteToHostException;
     }
 
     private static boolean isRedirectCode(int code) {

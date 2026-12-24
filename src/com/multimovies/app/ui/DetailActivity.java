@@ -43,8 +43,13 @@ import com.multimovies.app.player.PlayerActivity;
 
 import org.json.JSONObject;
 
+import java.net.ConnectException;
+import java.net.NoRouteToHostException;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -99,6 +104,12 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
     private LinearLayout relatedSection;
     private LinearLayout relatedRow;
     private ProgressBar loadingBar;
+    private TextView loadingTextTv;
+    private LinearLayout errorBox;
+    private TextView errorTitleTv;
+    private TextView errorMessageTv;
+    private TextView errorAltBtn;
+    private boolean searchingAltSource = false;
 
     private boolean overviewExpanded = false;
 
@@ -418,6 +429,84 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         lbLp.topMargin = GlassStyle.dp(this, 18);
         body.addView(loadingBar, lbLp);
 
+        loadingTextTv = new TextView(this);
+        loadingTextTv.setText("Loading from " + sourceLabel(source) + "…");
+        loadingTextTv.setTextColor(GlassStyle.COLOR_TEXT_MUTED);
+        loadingTextTv.setTextSize(12);
+        loadingTextTv.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams ltLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ltLp.topMargin = GlassStyle.dp(this, 8);
+        body.addView(loadingTextTv, ltLp);
+
+        errorBox = new LinearLayout(this);
+        errorBox.setOrientation(LinearLayout.VERTICAL);
+        errorBox.setGravity(Gravity.CENTER_HORIZONTAL);
+        errorBox.setVisibility(View.GONE);
+        errorBox.setPadding(GlassStyle.dp(this, 16), GlassStyle.dp(this, 16),
+                GlassStyle.dp(this, 16), GlassStyle.dp(this, 16));
+        errorBox.setBackground(GlassStyle.glassPanel(this, 16, 0x1AFFFFFF, 0x33FFFFFF));
+        LinearLayout.LayoutParams ebLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        ebLp.topMargin = GlassStyle.dp(this, 16);
+
+        errorTitleTv = new TextView(this);
+        errorTitleTv.setTextColor(Color.WHITE);
+        errorTitleTv.setTextSize(14.5f);
+        errorTitleTv.setTypeface(Typeface.DEFAULT_BOLD);
+        errorTitleTv.setGravity(Gravity.CENTER);
+        errorBox.addView(errorTitleTv);
+
+        errorMessageTv = new TextView(this);
+        errorMessageTv.setTextColor(GlassStyle.COLOR_TEXT_SECONDARY);
+        errorMessageTv.setTextSize(12.5f);
+        errorMessageTv.setGravity(Gravity.CENTER);
+        errorMessageTv.setLineSpacing(0, 1.25f);
+        LinearLayout.LayoutParams emLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        emLp.topMargin = GlassStyle.dp(this, 6);
+        errorBox.addView(errorMessageTv, emLp);
+
+        LinearLayout errActions = new LinearLayout(this);
+        errActions.setOrientation(LinearLayout.HORIZONTAL);
+        errActions.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams eaLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        eaLp.topMargin = GlassStyle.dp(this, 14);
+
+        TextView retryBtn = new TextView(this);
+        retryBtn.setText("Retry");
+        retryBtn.setTextColor(Color.WHITE);
+        retryBtn.setTextSize(13);
+        retryBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        retryBtn.setPadding(GlassStyle.dp(this, 20), GlassStyle.dp(this, 9),
+                GlassStyle.dp(this, 20), GlassStyle.dp(this, 9));
+        retryBtn.setBackground(GlassStyle.tintedAccentButton(this, 16));
+        retryBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                retryLoadDetail();
+            }
+        });
+        errActions.addView(retryBtn);
+
+        errorAltBtn = new TextView(this);
+        errorAltBtn.setTextColor(Color.WHITE);
+        errorAltBtn.setTextSize(13);
+        errorAltBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        errorAltBtn.setPadding(GlassStyle.dp(this, 18), GlassStyle.dp(this, 9),
+                GlassStyle.dp(this, 18), GlassStyle.dp(this, 9));
+        errorAltBtn.setBackground(GlassStyle.glassPanel(this, 16, 0x26FFFFFF, 0x40FFFFFF));
+        errorAltBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams altLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        altLp.leftMargin = GlassStyle.dp(this, 10);
+        errActions.addView(errorAltBtn, altLp);
+        configureAltSourceButton();
+
+        errorBox.addView(errActions, eaLp);
+        body.addView(errorBox, ebLp);
+
         // Servers
         serversContainer = new LinearLayout(this);
         serversContainer.setOrientation(LinearLayout.VERTICAL);
@@ -618,21 +707,211 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         refreshActionButtons();
     }
 
+    private String sourceLabel(String src) {
+        if (LibraryStore.SOURCE_HDPLAY4U.equals(src)) return "HDPlay4u";
+        if (LibraryStore.SOURCE_MOVIENATION.equals(src)) return "MovieNation";
+        return "MultiMovies";
+    }
+
+    private void invalidateCurrentSourceOrigin() {
+        if (LibraryStore.SOURCE_HDPLAY4U.equals(source)) {
+            HttpClient.invalidateOriginMapping(store.getHdPlay4uBaseUrl());
+        } else if (LibraryStore.SOURCE_MOVIENATION.equals(source)) {
+            HttpClient.invalidateOriginMapping(store.getMovieNationBaseUrl());
+        } else {
+            HttpClient.invalidateOriginMapping(HttpClient.BASE_URL);
+        }
+    }
+
+    private void retryLoadDetail() {
+        invalidateCurrentSourceOrigin();
+        loadDetail(requestedSeason);
+    }
+
+    private static boolean isNetworkUnreachable(Throwable error) {
+        if (error == null) {
+            return false;
+        }
+        if (error instanceof SocketTimeoutException
+                || error instanceof ConnectException
+                || error instanceof UnknownHostException
+                || error instanceof NoRouteToHostException) {
+            return true;
+        }
+        String msg = safe(error.getMessage()).toLowerCase(Locale.US);
+        return msg.contains("timed out") || msg.contains("timeout")
+                || msg.contains("unable to resolve") || msg.contains("failed to connect");
+    }
+
+    private void showErrorState(Exception failure) {
+        errorTitleTv.setText("Couldn't load from " + sourceLabel(source));
+        if (isNetworkUnreachable(failure)) {
+            errorMessageTv.setText(
+                    "The provider didn't respond. It may be offline or blocked on this network/DNS. "
+                            + "Tap Retry, switch network/DNS, or try another source.");
+        } else {
+            errorMessageTv.setText("Could not load details. Tap Retry to try again.");
+        }
+        configureAltSourceButton();
+        errorBox.setVisibility(View.VISIBLE);
+    }
+
+    private TitleItem findAlternateSourceOption() {
+        if (previewItem == null || previewItem.sourceOptions == null) {
+            return null;
+        }
+        for (TitleItem option : previewItem.sourceOptions) {
+            if (option != null && !safe(option.source).equals(source) && hasText(option.url)) {
+                return option;
+            }
+        }
+        return null;
+    }
+
+    private void configureAltSourceButton() {
+        if (errorAltBtn == null) {
+            return;
+        }
+        final TitleItem alt = findAlternateSourceOption();
+        if (alt != null) {
+            errorAltBtn.setText("Try " + alt.sourceName());
+            errorAltBtn.setVisibility(View.VISIBLE);
+            errorAltBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    openAlternateDetail(alt);
+                }
+            });
+            return;
+        }
+        if (!LibraryStore.SOURCE_MOVIENATION.equals(source)
+                && previewItem != null && hasText(previewItem.title)) {
+            errorAltBtn.setText(searchingAltSource ? "Searching…" : "Try MovieNation");
+            errorAltBtn.setVisibility(View.VISIBLE);
+            errorAltBtn.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    searchMovieNationFallback();
+                }
+            });
+            return;
+        }
+        errorAltBtn.setVisibility(View.GONE);
+    }
+
+    private void openAlternateDetail(TitleItem option) {
+        if (option == null || !hasText(option.url) || closing || isFinishing()) {
+            return;
+        }
+        Intent alternate = new Intent(this, DetailActivity.class);
+        alternate.putExtra(EXTRA_ITEM, option);
+        alternate.putExtra(EXTRA_URL, option.url);
+        alternate.putExtra(EXTRA_SOURCE, option.source);
+        if (previewItem != null && previewItem.sourceOptions != null) {
+            alternate.putExtra(PlayerActivity.EXTRA_SOURCE_OPTIONS, previewItem.sourceOptions);
+        }
+        startActivity(alternate);
+        overridePendingTransition(0, 0);
+    }
+
+    private void searchMovieNationFallback() {
+        if (searchingAltSource || previewItem == null || !hasText(previewItem.title)) {
+            return;
+        }
+        searchingAltSource = true;
+        errorAltBtn.setText("Searching…");
+        final TitleItem target = previewItem;
+        executor.execute(new Runnable() {
+            @Override
+            public void run() {
+                TitleItem match = null;
+                try {
+                    List<TitleItem> hits = store.getMovieNationApi().search(target.title);
+                    match = pickBestFallbackMatch(hits, target);
+                } catch (Exception ignored) {
+                }
+                final TitleItem found = match;
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        searchingAltSource = false;
+                        if (isFinishing() || isDestroyed() || closing || detail != null) {
+                            return;
+                        }
+                        if (errorAltBtn != null) {
+                            errorAltBtn.setText("Try MovieNation");
+                        }
+                        if (found != null) {
+                            openAlternateDetail(found);
+                        } else {
+                            toast("Not found on MovieNation right now");
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private static TitleItem pickBestFallbackMatch(List<TitleItem> hits, TitleItem target) {
+        if (hits == null || hits.isEmpty()) {
+            return null;
+        }
+        String needle = safe(target.title).toLowerCase(Locale.US).trim();
+        TitleItem best = null;
+        int bestScore = Integer.MIN_VALUE;
+        for (TitleItem hit : hits) {
+            if (hit == null || !hasText(hit.url)) {
+                continue;
+            }
+            String title = safe(hit.title).toLowerCase(Locale.US);
+            int score = 0;
+            if (title.equals(needle)) {
+                score += 6;
+            } else if (!needle.isEmpty() && title.contains(needle)) {
+                score += 3;
+            }
+            if (hit.isSeries() == target.isSeries()) {
+                score += 3;
+            }
+            if (hasText(target.year) && target.year.equals(hit.year)) {
+                score += 2;
+            }
+            if (score > bestScore) {
+                bestScore = score;
+                best = hit;
+            }
+        }
+        return bestScore > 0 ? best : null;
+    }
+
+    private void setLoadingVisible(boolean visible) {
+        loadingBar.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (loadingTextTv != null) {
+            loadingTextTv.setText("Loading from " + sourceLabel(source) + "…");
+            loadingTextTv.setVisibility(visible ? View.VISIBLE : View.GONE);
+        }
+    }
+
     private void loadDetail(final int seasonOverride) {
         DetailLoader.detach(episodeRequest);
         DetailLoader.detach(request);
         requestedSeason=seasonOverride;
         loading=true;
-        loadingBar.setVisibility(View.VISIBLE);
+        errorBox.setVisibility(View.GONE);
+        if (detail == null) {
+            playBtn.setText(playPending ? "Preparing…" : "▶  Watch Now");
+        }
+        setLoadingVisible(true);
         request=(res, complete, failure)->{
             if(isFinishing() || isDestroyed()) return;
             loading=!complete;
-            if(complete) loadingBar.setVisibility(View.GONE);
+            if(complete) setLoadingVisible(false);
             if(failure!=null){
                 if(detail==null){
                     playPending=false;
                     playBtn.setText("Retry");
-                    toast("Could not load details. Tap Retry to try again.");
+                    showErrorState(failure);
+                    toast("Could not load details from " + sourceLabel(source));
                 }
                 return;
             }
@@ -642,7 +921,8 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
             boolean usable=!res.servers.isEmpty() || !res.episodes.isEmpty();
             if(complete || usable) {
                 detail=res;
-                loadingBar.setVisibility(View.GONE);
+                errorBox.setVisibility(View.GONE);
+                setLoadingVisible(false);
             }
             bindDetail(res);
             if(!complete && !usable) playBtn.setText(playPending ? "Preparing…" : "Watch Now");
@@ -1047,7 +1327,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
         int season = LibraryStore.SOURCE_HDPLAY4U.equals(source) ? ep.season : 0;
         episodeRequest = (result, complete, error) -> {
             if (!complete || isFinishing() || isDestroyed()) return;
-            loadingBar.setVisibility(View.GONE);
+            setLoadingVisible(false);
             if (error!=null || result==null || result.servers.isEmpty()) {
                 toast("Failed to load episode servers");
                 return;
@@ -1067,7 +1347,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
             intent.putExtra(PlayerActivity.EXTRA_EPISODE_INDEX,epIdx);
             openPlayer(intent);
         };
-        loadingBar.setVisibility(View.VISIBLE);
+        setLoadingVisible(true);
         DetailLoader.request(store,source,ep.url,season,episodeRequest);
     }
 
@@ -1087,7 +1367,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
     }
     private void launchPlayer(int epIdx) {
         if (detail == null) {
-            if (!loading) {loadDetail(requestedSeason);return;}
+            if (!loading) {retryLoadDetail();return;}
             playPending=true;
             playBtn.setText("Preparing…");
             return;
