@@ -56,6 +56,7 @@ public class HomeTabView extends FrameLayout
     private LinearLayout errorBox;
     private LinearLayout continueSection;
     private LinearLayout continueRail;
+    private TextView continueClearAll;
 
     private HomeFeed feed;
     private List<TitleItem> heroSlides = java.util.Collections.emptyList();
@@ -93,12 +94,12 @@ public class HomeTabView extends FrameLayout
     private final Runnable heroAutoTask = new Runnable() {
         @Override
         public void run() {
-            if (!isActive && heroView != null) {
-            handler.removeCallbacks(heroAutoTask);
-            return;
-        }
-        if (feed != null && heroView!=null) {
-                if (!advancing && heroSlides.size()>1) advanceHero(1);
+            if (!isActive || heroView == null) {
+                handler.removeCallbacks(heroAutoTask);
+                return;
+            }
+            if (feed != null && heroSlides.size() > 1) {
+                if (!advancing) advanceHero(1);
                 handler.postDelayed(this, 5500L);
             }
         }
@@ -217,7 +218,7 @@ public class HomeTabView extends FrameLayout
         final String activeSrc = store.getActiveSource();
         final String sourceKey = currentSourceKey();
         final int request = ++feedRequest;
-        final HomeFeed[] feeds = new HomeFeed[3];
+        final HomeFeed[] feeds = new HomeFeed[4];
 
         SessionSnapshot cached = sessionCache;
         if (feed == null && cached != null && sourceKey.equals(cached.sourceKey) && cached.merged != null) {
@@ -269,7 +270,7 @@ public class HomeTabView extends FrameLayout
             feed = mergedHome(feeds, activeSrc);
             SessionSnapshot snap = new SessionSnapshot();
             snap.sourceKey = sourceKey;
-            snap.feeds = new HomeFeed[]{feeds[0], feeds[1], feeds[2]};
+            snap.feeds = new HomeFeed[]{feeds[0], feeds[1], feeds[2], feeds[3]};
             snap.merged = feed;
             snap.heroIndex = heroIndex;
             snap.topShowMovies = topShowMovies;
@@ -294,7 +295,8 @@ public class HomeTabView extends FrameLayout
                 try {
                     if (index == 0) result = store.getHdPlay4uApi().fetchHome();
                     else if (index == 1) result = store.getApi().fetchHome(history);
-                    else result = store.getMovieNationApi().fetchHome();
+                    else if (index == 2) result = store.getMovieNationApi().fetchHome();
+                    else if (index == 3) result = store.getCinehdApi().fetchHome();
                 } catch (Exception unavailable) {
                     // Other providers can still populate Home.
                 }
@@ -342,7 +344,8 @@ public class HomeTabView extends FrameLayout
         if (!movies.items.isEmpty()) combined.shelves.add(movies);
         if (!series.items.isEmpty()) combined.shelves.add(series);
         int selected = LibraryStore.SOURCE_HDPLAY4U.equals(activeSource) ? 0
-                : LibraryStore.SOURCE_MOVIENATION.equals(activeSource) ? 2 : 1;
+                : LibraryStore.SOURCE_MOVIENATION.equals(activeSource) ? 2
+                : LibraryStore.SOURCE_CINEHD.equals(activeSource) ? 3 : 1;
         if (feeds[selected] != null) {
             combined.latestEpisodes.addAll(feeds[selected].latestEpisodes);
             combined.topMovies.addAll(feeds[selected].topMovies);
@@ -558,26 +561,33 @@ public class HomeTabView extends FrameLayout
                 (a.poster != null && !a.poster.isEmpty() && a.poster.equals(b.poster));
     }
 
+    // Bug fix: use iterative loop instead of unbounded recursion which can
+    // stack-overflow when many adjacent slides share the same hero URL.
     private void advanceHero(int step) {
-        if(step>=heroSlides.size()){advancing=false;return;}
-        int index=(heroIndex+step)%heroSlides.size();
-        TitleItem item=heroSlides.get(index);
-        if(sameHero(item,heroSlides.get(heroIndex))){advanceHero(step+1);return;}
-        String art=item.backdrop==null || item.backdrop.isEmpty()?item.poster:item.backdrop;
-        if(art==null || art.isEmpty()){advanceHero(step+1);return;}
-        advancing=true;
-        int ticket=++heroRequest;
-        ImageLoader loader=ImageLoader.get(getContext());
-        loader.loadBitmap(art,960,(url,bitmap)->{
-            if(ticket!=heroRequest)return;
-            if(bitmap==null || bitmap.isRecycled()){
-                android.graphics.Bitmap fallback=loader.getCachedBitmap(item.poster,342);
-                if(fallback==null){advanceHero(step+1);return;}
-                bitmap=fallback;
-            }
-            advancing=false;
-            showHeroSlide(index,bitmap);
-        });
+        int maxStep = heroSlides.size();
+        while (step < maxStep) {
+            int index = (heroIndex + step) % heroSlides.size();
+            TitleItem item = heroSlides.get(index);
+            if (sameHero(item, heroSlides.get(heroIndex))) { step++; continue; }
+            String art = item.backdrop == null || item.backdrop.isEmpty() ? item.poster : item.backdrop;
+            if (art == null || art.isEmpty()) { step++; continue; }
+            advancing = true;
+            final int currentStep = step;
+            final int ticket = ++heroRequest;
+            ImageLoader loader = ImageLoader.get(getContext());
+            loader.loadBitmap(art, 960, (url, bitmap) -> {
+                if (ticket != heroRequest) return;
+                if (bitmap == null || bitmap.isRecycled()) {
+                    android.graphics.Bitmap fallback = loader.getCachedBitmap(item.poster, 342);
+                    if (fallback == null) { advanceHero(currentStep + 1); return; }
+                    bitmap = fallback;
+                }
+                advancing = false;
+                showHeroSlide(index, bitmap);
+            });
+            return;
+        }
+        advancing = false;
     }
 
     private void showHeroSlide(int index, android.graphics.Bitmap ready) {
@@ -716,7 +726,62 @@ public class HomeTabView extends FrameLayout
         LinearLayout sec = new LinearLayout(ctx);
         sec.setOrientation(LinearLayout.VERTICAL);
         sec.setPadding(0, GlassStyle.dp(ctx, 14), 0, 0);
-        sec.addView(buildSectionHeader("PICK UP YOUR STORY", "Continue watching", null));
+
+        LinearLayout headerRow = new LinearLayout(ctx);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout left = new LinearLayout(ctx);
+        left.setOrientation(LinearLayout.VERTICAL);
+        TextView k = new TextView(ctx);
+        k.setText("PICK UP YOUR STORY");
+        k.setTextColor(GlassStyle.COLOR_TEXT_MUTED);
+        k.setTextSize(10);
+        k.setLetterSpacing(0.12f);
+        k.setTypeface(Typeface.DEFAULT_BOLD);
+        left.addView(k);
+
+        TextView t = new TextView(ctx);
+        t.setText("Continue watching");
+        t.setTextColor(Color.WHITE);
+        t.setTextSize(18);
+        t.setTypeface(Typeface.DEFAULT_BOLD);
+        left.addView(t);
+        headerRow.addView(left, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView clearAll = continueClearAll = new TextView(ctx);
+        clearAll.setText("Clear All");
+        clearAll.setTextColor(GlassStyle.COLOR_ACCENT);
+        clearAll.setTextSize(11.5f);
+        clearAll.setTypeface(Typeface.DEFAULT_BOLD);
+        clearAll.setPadding(GlassStyle.dp(ctx, 10), GlassStyle.dp(ctx, 4),
+                GlassStyle.dp(ctx, 10), GlassStyle.dp(ctx, 4));
+        clearAll.setBackground(GlassStyle.glassPanel(ctx, 12, 0x1AFFFFFF, 0x26FFFFFF));
+        clearAll.setVisibility(View.GONE);
+        clearAll.setOnClickListener(new OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                new android.app.AlertDialog.Builder(ctx, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                        .setTitle("Clear Continue Watching?")
+                        .setMessage("Remove all titles from Continue Watching?")
+                        .setPositiveButton("Clear All", new android.content.DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(android.content.DialogInterface dialog, int which) {
+                                store.clearHistory();
+                                android.widget.Toast.makeText(ctx,
+                                        "Continue Watching cleared", android.widget.Toast.LENGTH_SHORT).show();
+                            }
+                        })
+                        .setNegativeButton("Cancel", null)
+                        .show();
+            }
+        });
+        LinearLayout.LayoutParams caLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        caLp.leftMargin = GlassStyle.dp(ctx, 10);
+        headerRow.addView(clearAll, caLp);
+        sec.addView(headerRow);
 
         HorizontalScrollView scroll = new HorizontalScrollView(ctx);
         scroll.setHorizontalScrollBarEnabled(false);
@@ -748,6 +813,10 @@ public class HomeTabView extends FrameLayout
             LinearLayout.LayoutParams lp = (LinearLayout.LayoutParams) card.getLayoutParams();
             lp.rightMargin = GlassStyle.dp(getContext(), 12);
             continueRail.addView(card, lp);
+        }
+        // Show/hide the Clear All button
+        if (continueClearAll != null) {
+            continueClearAll.setVisibility(hist.size() > 1 ? View.VISIBLE : View.GONE);
         }
     }
 

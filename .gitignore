@@ -3,3 +3,5 @@ release.keystore
 *.apk
 *.idsig
 .DS_Store
+__pycache__/
+.pycache

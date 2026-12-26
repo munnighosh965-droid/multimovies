@@ -236,6 +236,22 @@ public final class CardViews {
         box.addView(playBadge, new FrameLayout.LayoutParams(
                 GlassStyle.dp(ctx, 36), GlassStyle.dp(ctx, 36), Gravity.CENTER));
 
+        ImageView menuDots = new ImageView(ctx);
+        menuDots.setImageResource(R.drawable.ic_more_vert);
+        int mPad = GlassStyle.dp(ctx, 6);
+        menuDots.setPadding(mPad, mPad, mPad, mPad);
+        menuDots.setBackground(GlassStyle.glassCircle(ctx, 0xAA0E131D, 0x44FFFFFF));
+        FrameLayout.LayoutParams mdLp = new FrameLayout.LayoutParams(
+                GlassStyle.dp(ctx, 28), GlassStyle.dp(ctx, 28), Gravity.TOP | Gravity.END);
+        mdLp.setMargins(0, GlassStyle.dp(ctx, 7), GlassStyle.dp(ctx, 7), 0);
+        menuDots.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showContinueCardMenu(ctx, item, v);
+            }
+        });
+        box.addView(menuDots, mdLp);
+
         if (item.progressKnown && item.durationSec > 0) {
             FrameLayout track = new FrameLayout(ctx);
             track.setBackgroundColor(0x55FFFFFF);
@@ -343,5 +359,48 @@ public final class CardViews {
             }
         });
         return card;
+    }
+
+    static void showContinueCardMenu(final Context ctx, final TitleItem item, final View anchor) {
+        final LibraryStore store = LibraryStore.get(ctx);
+        android.app.AlertDialog.Builder builder =
+                new android.app.AlertDialog.Builder(ctx, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+        CharSequence[] opts;
+        int watched = store.isWatched(item.titleId, item.season, item.episode) ? 1 : 0;
+        opts = new CharSequence[]{
+                watched == 0 ? "Mark as watched" : "Mark as unwatched",
+                "Remove from Continue Watching"
+        };
+        builder.setTitle(item.title);
+        builder.setItems(opts, new android.content.DialogInterface.OnClickListener() {
+            @Override
+            public void onClick(android.content.DialogInterface dialog, int which) {
+                if (which == 0) {
+                    store.toggleWatched(item.titleId, item.season, item.episode);
+                } else if (which == 1) {
+                    store.removeHistoryItem(item.titleId);
+                    if (ctx instanceof android.app.Activity) {
+                        android.widget.Toast.makeText(ctx,
+                                "Removed from Continue Watching", android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                }
+            }
+        });
+
+        // Add "Clear All" option as an extra button when there are multiple items
+        if (store.getHistory().size() > 1) {
+            builder.setPositiveButton("Clear All", new android.content.DialogInterface.OnClickListener() {
+                @Override
+                public void onClick(android.content.DialogInterface dialog, int which) {
+                    store.clearHistory();
+                    if (ctx instanceof android.app.Activity) {
+                        android.widget.Toast.makeText(ctx,
+                                "Continue Watching cleared", android.widget.Toast.LENGTH_SHORT).show();
+                    }
+                }
+            });
+        }
+
+        builder.show();
     }
 }

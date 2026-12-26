@@ -68,6 +68,8 @@ public final class DetailLoader {
                             UI.post(()->publish(key,job,preview,false,null)));
                 } else if(LibraryStore.SOURCE_HDPLAY4U.equals(src)) {
                     result=store.getHdPlay4uApi().fetchDetail(url,season);
+                } else if(LibraryStore.SOURCE_CINEHD.equals(src)) {
+                    result=store.getCinehdApi().fetchDetail(url);
                 } else result=store.getApi().fetchDetail(url,season);
                 UI.post(()->publish(key,job,result,true,null));
             } catch(Exception ex) {

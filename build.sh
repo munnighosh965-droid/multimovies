@@ -9,7 +9,7 @@ if [ ! -f "$ANDROID_JAR" ]; then
 fi
 
 BUILD=build
-OUT=MultiMovies.apk
+OUT=MultiMovies-3D-v3.43.apk
 
 rm -rf "$BUILD"
 mkdir -p "$BUILD/compiled" "$BUILD/gen" "$BUILD/classes" "$BUILD/dex"

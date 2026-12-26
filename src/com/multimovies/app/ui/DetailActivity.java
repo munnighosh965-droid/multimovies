@@ -40,6 +40,7 @@ import com.multimovies.app.model.TitleItem;
 import com.multimovies.app.net.HttpClient;
 import com.multimovies.app.net.ImageLoader;
 import com.multimovies.app.player.PlayerActivity;
+import com.multimovies.app.ui.MovieDownloadManager;
 
 import org.json.JSONObject;
 
@@ -93,6 +94,7 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
     private ImageView favBtn;
     private ImageView watchedBtn;
     private ImageView playlistBtn;
+    private ImageView downloadBtn;
     private TextView trailerBtn;
     private LinearLayout serversContainer;
     private LinearLayout serversRow;
@@ -375,6 +377,24 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
             }
         });
         actions.addView(playlistBtn);
+
+        downloadBtn = new ImageView(this);
+        downloadBtn.setImageResource(R.drawable.ic_download);
+        downloadBtn.setColorFilter(Color.WHITE);
+        int dPad = GlassStyle.dp(this, 9);
+        downloadBtn.setPadding(dPad, dPad, dPad, dPad);
+        downloadBtn.setBackground(GlassStyle.glassCircle(this, 0x26FFFFFF, 0x3CFFFFFF));
+        LinearLayout.LayoutParams dLp = new LinearLayout.LayoutParams(
+                GlassStyle.dp(this, 42), GlassStyle.dp(this, 42));
+        dLp.leftMargin = GlassStyle.dp(this, 8);
+        downloadBtn.setLayoutParams(dLp);
+        downloadBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showDownloadPicker();
+            }
+        });
+        actions.addView(downloadBtn);
 
         body.addView(actions, actLp);
 
@@ -1524,6 +1544,37 @@ public class DetailActivity extends Activity implements LibraryStore.OnLibraryCh
 
     private TitleItem activeItem() {
         return detail != null && detail.item != null ? detail.item : previewItem;
+    }
+
+    private void showDownloadPicker() {
+        if (detail == null || detail.servers.isEmpty()) {
+            Toast.makeText(this, "No servers available to download", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (detail.item == null) {
+            Toast.makeText(this, "No title loaded", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        CharSequence[] opts = new CharSequence[detail.servers.size()];
+        for (int i = 0; i < detail.servers.size(); i++) {
+            opts[i] = "#" + (i + 1) + " " + detail.servers.get(i).name
+                    + " (" + detail.servers.get(i).quality + ")";
+        }
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Download via server")
+                .setSingleChoiceItems(opts, selectedServerIndex,
+                        new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface dialog, int which) {
+                        dialog.dismiss();
+                        if (which >= 0 && which < detail.servers.size()) {
+                            MovieDownloadManager.downloadFromServer(
+                                    DetailActivity.this, detail.item, detail.servers.get(which));
+                        }
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     private void refreshActionButtons() {

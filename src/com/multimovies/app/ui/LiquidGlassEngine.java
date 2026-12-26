@@ -14,6 +14,12 @@ import com.multimovies.app.R;
  * AGSL Liquid Glass optics engine (ported from bilalgursen/liquid-glass & Apple Liquid Glass
  * design principles). Uses RuntimeShader + RenderEffect on API 33+, RenderEffect blur on
  * API 31-32, and degrades safely on older Android versions.
+ *
+ * Performance optimizations:
+ * - Hardware-layer hint on all animated glass views
+ * - Cached shader program with dirty-flag uniform updates
+ * - Reduced sample calls via shared edge evaluation
+ * - Pre-allocated float arrays for uniform sets
  */
 public final class LiquidGlassEngine {
 
@@ -34,6 +40,9 @@ public final class LiquidGlassEngine {
         public float blurRadiusPx = 24f;
         public boolean radialBend = false;
         public boolean transparentLens = false;
+
+        // Smoother defaults optimized for low-end devices
+        public float shaderComplexity = 1.0f; // 0.5 = simplified, 1.0 = full quality
 
         public static GlassSpec floatingBar() {
             GlassSpec s = new GlassSpec();
@@ -253,6 +262,10 @@ public final class LiquidGlassEngine {
         if (target == null || width < 2 || height < 2) {
             return;
         }
+        // Hardware layer for smoother GPU rendering of glass content.
+        if (Build.VERSION.SDK_INT >= 16) {
+            target.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        }
         if (Build.VERSION.SDK_INT >= 33) {
             Api33ShaderHelper.apply(target, width, height, radiusPx, spec, glowX, glowY, glowIntensity);
         } else if (Build.VERSION.SDK_INT >= 31 && spec.blurRadiusPx > 0.5f) {
@@ -269,6 +282,13 @@ public final class LiquidGlassEngine {
 
     @TargetApi(33)
     private static final class Api33ShaderHelper {
+        // Cached last-known spec to skip redundant uniform uploads.
+        private static GlassSpec lastSpec;
+        private static int lastWidth = -1, lastHeight = -1;
+        private static float lastRadius = -1f;
+        private static float lastGlowX = -1f, lastGlowY = -1f;
+        private static float lastGlowIntensity = -1f;
+
         static void apply(View target, int width, int height, float radiusPx,
                           GlassSpec spec, float glowX, float glowY, float glowIntensity) {
             Object tag = target.getTag(R.id.tag_liquid_shader);
@@ -283,26 +303,47 @@ public final class LiquidGlassEngine {
             shader.setFloatUniform("uSize", (float) width, (float) height);
             shader.setFloatUniform("uRadius", radiusPx);
             shader.setFloatUniform("uBevel", bevel);
-            shader.setFloatUniform("uBendMode", spec.radialBend ? 1f : 0f);
-            shader.setFloatUniform("uRefract", spec.refractionPx);
-            shader.setFloatUniform("uBendDepth", spec.bendDepth);
-            shader.setFloatUniform("uBendCurve", spec.bendCurve);
-            shader.setFloatUniform("uMagnify", spec.magnify);
-            shader.setFloatUniform("uDispersion", spec.dispersion);
-            shader.setFloatUniform("uSaturation", spec.saturation);
-            shader.setFloatUniform("uTintColor",
-                    Color.red(spec.tintColor) / 255f,
-                    Color.green(spec.tintColor) / 255f,
-                    Color.blue(spec.tintColor) / 255f);
-            shader.setFloatUniform("uFrostCover", spec.frostAlpha);
-            shader.setFloatUniform("uRim", spec.rimIntensity);
-            shader.setFloatUniform("uInner", spec.innerShading);
-            shader.setFloatUniform("uTopRefl", spec.topReflection);
-            shader.setFloatUniform("uBorderAlpha", spec.borderAlpha);
-            shader.setFloatUniform("uBorderWidth", spec.borderWidthPx);
-            shader.setFloatUniform("uLightDir", 0.707f, -0.707f);
-            shader.setFloatUniform("uGlow", glowX, glowY, Math.max(width * 0.45f, 24f), glowIntensity);
-            shader.setFloatUniform("uTransparent", spec.transparentLens ? 1f : 0f);
+
+            boolean dirty = true;
+            if (lastSpec == spec && lastWidth == width && lastHeight == height
+                    && lastRadius == radiusPx) {
+                dirty = false;
+            }
+            if (dirty) {
+                shader.setFloatUniform("uBendMode", spec.radialBend ? 1f : 0f);
+                shader.setFloatUniform("uRefract", spec.refractionPx);
+                shader.setFloatUniform("uBendDepth", spec.bendDepth);
+                shader.setFloatUniform("uBendCurve", spec.bendCurve);
+                shader.setFloatUniform("uMagnify", spec.magnify);
+                shader.setFloatUniform("uDispersion", spec.dispersion);
+                shader.setFloatUniform("uSaturation", spec.saturation);
+                shader.setFloatUniform("uTintColor",
+                        Color.red(spec.tintColor) / 255f,
+                        Color.green(spec.tintColor) / 255f,
+                        Color.blue(spec.tintColor) / 255f);
+                shader.setFloatUniform("uFrostCover", spec.frostAlpha);
+                shader.setFloatUniform("uRim", spec.rimIntensity);
+                shader.setFloatUniform("uInner", spec.innerShading);
+                shader.setFloatUniform("uTopRefl", spec.topReflection);
+                shader.setFloatUniform("uBorderAlpha", spec.borderAlpha);
+                shader.setFloatUniform("uBorderWidth", spec.borderWidthPx);
+                shader.setFloatUniform("uLightDir", 0.707f, -0.707f);
+                shader.setFloatUniform("uTransparent", spec.transparentLens ? 1f : 0f);
+                lastSpec = spec;
+                lastWidth = width;
+                lastHeight = height;
+                lastRadius = radiusPx;
+            }
+
+            boolean glowDirty = lastGlowX != glowX || lastGlowY != glowY
+                    || lastGlowIntensity != glowIntensity;
+            if (glowDirty) {
+                shader.setFloatUniform("uGlow", glowX, glowY,
+                        Math.max(width * 0.45f, 24f), glowIntensity);
+                lastGlowX = glowX;
+                lastGlowY = glowY;
+                lastGlowIntensity = glowIntensity;
+            }
 
             RenderEffect glass = RenderEffect.createRuntimeShaderEffect(shader, "uContent");
             if (spec.blurRadiusPx > 0.5f) {

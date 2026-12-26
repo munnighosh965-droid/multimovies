@@ -41,6 +41,7 @@ public class LibraryStore {
     public static final String SOURCE_MULTIMOVIES = "mm";
     public static final String SOURCE_MOVIENATION = "movienation";
     public static final String SOURCE_HDPLAY4U = "hdplay4u";
+    public static final String SOURCE_CINEHD = "cinehd";
     public static final String DEFAULT_MOVIENATION_URL = "https://movienation.bond";
     public static final String DEFAULT_HDPLAY4U_URL = "https://hdplay4u.tv";
 
@@ -68,6 +69,7 @@ public class LibraryStore {
     private final MultiMoviesApi api;
     private final MovieNationApi movieNationApi;
     private final HdPlay4uApi hdPlay4uApi;
+    private final com.multimovies.app.net.CinehdApi cinehdApi;
     private final ExecutorService syncExecutor = Executors.newSingleThreadExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Set<OnLibraryChangedListener> listeners = new CopyOnWriteArraySet<OnLibraryChangedListener>();
@@ -114,6 +116,7 @@ public class LibraryStore {
                 return getHdPlay4uBaseUrl();
             }
         });
+        this.cinehdApi = new com.multimovies.app.net.CinehdApi(client);
     }
 
     public static LibraryStore get(Context context) {
@@ -139,6 +142,10 @@ public class LibraryStore {
         return hdPlay4uApi;
     }
 
+    public com.multimovies.app.net.CinehdApi getCinehdApi() {
+        return cinehdApi;
+    }
+
     public String getActiveSource() {
         String raw = prefs.getString(KEY_ACTIVE_SOURCE, SOURCE_HDPLAY4U);
         if ("hdhub4u".equals(raw)) {
@@ -150,6 +157,9 @@ public class LibraryStore {
         if (SOURCE_HDPLAY4U.equals(raw)) {
             return SOURCE_HDPLAY4U;
         }
+        if (SOURCE_CINEHD.equals(raw)) {
+            return SOURCE_CINEHD;
+        }
         return SOURCE_MULTIMOVIES;
     }
 
@@ -157,7 +167,12 @@ public class LibraryStore {
         String src = getActiveSource();
         if (SOURCE_MOVIENATION.equals(src)) return "MovieNation";
         if (SOURCE_HDPLAY4U.equals(src)) return "HDPlay4u";
+        if (SOURCE_CINEHD.equals(src)) return "CineHD";
         return "MultiMovies";
+    }
+
+    public boolean isCinehdActive() {
+        return SOURCE_CINEHD.equals(getActiveSource());
     }
 
     public boolean isMovieNationActive() {
@@ -174,6 +189,8 @@ public class LibraryStore {
             setActiveSource(SOURCE_MOVIENATION);
         } else if (SOURCE_MOVIENATION.equals(cur)) {
             setActiveSource(SOURCE_HDPLAY4U);
+        } else if (SOURCE_HDPLAY4U.equals(cur)) {
+            setActiveSource(SOURCE_CINEHD);
         } else {
             setActiveSource(SOURCE_MULTIMOVIES);
         }
@@ -185,6 +202,8 @@ public class LibraryStore {
             next = SOURCE_MOVIENATION;
         } else if (SOURCE_HDPLAY4U.equals(source)) {
             next = SOURCE_HDPLAY4U;
+        } else if (SOURCE_CINEHD.equals(source)) {
+            next = SOURCE_CINEHD;
         } else {
             next = SOURCE_MULTIMOVIES;
         }
@@ -192,11 +211,12 @@ public class LibraryStore {
             return;
         }
         prefs.edit().putString(KEY_ACTIVE_SOURCE, next).apply();
+        final String src = next;
         mainHandler.post(new Runnable() {
             @Override
             public void run() {
                 for (OnSourceChangedListener l : sourceListeners) {
-                    l.onSourceChanged(next);
+                    l.onSourceChanged(src);
                 }
             }
         });
@@ -221,7 +241,7 @@ public class LibraryStore {
         HttpClient.invalidateOriginMapping(clean);
         prefs.edit().putString(KEY_HDPLAY4U_URL, clean).apply();
         hdPlay4uApi.invalidateCaches();
-        if (isHdPlay4uActive()) {
+        if (SOURCE_HDPLAY4U.equals(getActiveSource())) {
             mainHandler.post(new Runnable() {
                 @Override
                 public void run() {
@@ -258,7 +278,7 @@ public class LibraryStore {
                 .apply();
         movieNationApi.invalidateCaches();
         movieNationApi.warmupAsync();
-        if (isMovieNationActive()) {
+        if (SOURCE_MOVIENATION.equals(getActiveSource())) {
             mainHandler.post(new Runnable() {
                 @Override
                 public void run() {
